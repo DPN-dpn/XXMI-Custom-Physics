@@ -4,9 +4,11 @@
 
 | 게임 | Mods 아래 설치 폴더 |
 | --- | --- |
-| ZZMI | `0XXMIPhysicsZZMIV1` |
-| SRMI | `0XXMIPhysicsSRMIV1` |
-| GIMI | `0CustomPhysicsRuntime` |
+| ZZMI | `CustomPhysicsLib(ZZMI)` |
+| SRMI | `CustomPhysicsLib(SRMI)` |
+| GIMI | `CustomPhysicsLib(GIMI)` |
+
+이미 설치했다면 기존 라이브러리 폴더를 새 이름으로 바꾸거나 교체해 게임별로 하나만 유지합니다. 캐릭터 모드의 INI 네임스페이스는 동일하므로 폴더 이름만 변경할 때는 재주입이 필요 없습니다.
 
 ZZMI와 SRMI의 V1 런타임은 캐릭터 INI가 바인딩한 설정, 웨이트, 상태 버퍼를 사용합니다. ZZMI와 SRMI의 라이브러리는 Blender에서 `blender --background --python-exit-code 1 --python scripts/build_runtimes.py`로 재생성합니다. 설정 버퍼의 호환성이 바뀌면 런타임 네임스페이스와 해당 게임의 주입 코드를 함께 갱신합니다.
 

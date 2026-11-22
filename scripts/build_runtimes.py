@@ -27,7 +27,7 @@ def main():
             ("SRMI", srmi.export_vertex_physics_config_srmi(None, 0, 0, props)),
         ):
             namespace = shared.namespace(game)
-            output = root / "runtime-mods" / game / ("0" + namespace)
+            output = root / "runtime-mods" / game / f"CustomPhysicsLib({game})"
             output.mkdir(parents=True, exist_ok=True)
             for name, source in zip(("Motion", "Deform"), stages):
                 (output / f"{name}.hlsl").write_text(source, encoding="utf-8")
