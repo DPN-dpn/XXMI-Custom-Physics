@@ -221,3 +221,7 @@ __marimo__/
 
 samples/
 *.zip
+
+# Local scratch captures and diagnostic scripts
+/scratch/
+/scratch_*.py
