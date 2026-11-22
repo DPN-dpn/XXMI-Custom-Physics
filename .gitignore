@@ -225,3 +225,4 @@ samples/
 # Local scratch captures and diagnostic scripts
 /scratch/
 /scratch_*.py
+/tests/
