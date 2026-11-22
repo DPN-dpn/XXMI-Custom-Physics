@@ -1,6 +1,6 @@
 # 3. 물리 시뮬레이션 및 HLSL 셰이더 (PHYSICS_AND_SHADERS.md)
 
-이 문서는 블렌더 뷰포트 프리뷰 엔진(`source/simulation/engine.py`)과 인게임 3DMigoto Compute Shader(`source/injector/zzz.py`, `hsr.py`)의 물리 적분 수식, 상태 버퍼 구조 및 셰이더 아키텍처를 설명합니다.
+이 문서는 블렌더 뷰포트 프리뷰 엔진(`source/simulation/engine.py`)과 인게임 3DMigoto Compute Shader(`source/injector/zzmi.py`, `srmi.py`)의 물리 적분 수식, 상태 버퍼 구조 및 셰이더 아키텍처를 설명합니다.
 
 ---
 

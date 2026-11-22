@@ -39,12 +39,9 @@ class XXMI_PHYS_PT_bone(bpy.types.Panel):
         # 1. 새 본 생성 옵션
         layout.prop(props, "bone_type", text="본 종류 선택")
 
-        row_split = layout.row(align=True)
-        row_split.operator(
-            "object.xxmi_bone_item_add_split_lr",
-            text="선택 영역을 분할해 본 2개 추가",
-            icon='MOD_MIRROR'
-        )
+        from ..core import get_bone_plugin
+        sel_plugin = get_bone_plugin(props.bone_type)
+        sel_plugin.draw_creation_buttons(layout, props)
 
         layout.separator()
 
@@ -73,11 +70,13 @@ class XXMI_PHYS_PT_bone(bpy.types.Panel):
             box_item.prop(item, "radius_scale", text="본 반경")
             box_item.prop(props, "show_envelope_gizmo", text="뷰포트 본 반경 표시")
 
-            if item.bone_type in {'TAIL', 'HAIR', 'SKIRT', 'WING'}:
+            item_plugin = get_bone_plugin(item.bone_type)
+            if item_plugin.is_chain:
                 box_chain = box_item.box()
-                box_chain.label(text="다관절 체인 구조 설정:", icon='CONSTRAINT_BONE')
+                box_chain.use_property_split = True
+                box_chain.use_property_decorate = False
+                box_chain.label(text="마디 구조 (변경 시 파라미터 자동 세팅):", icon='CONSTRAINT_BONE')
                 box_chain.prop(item, "chain_segments", text="마디(관절) 수")
-                box_chain.prop(item, "gravity_factor", text="중력 영향력")
                 box_chain.prop(item, "stiffness", text="관절 뻣뻣함")
 
             row_acts = box_item.row(align=True)

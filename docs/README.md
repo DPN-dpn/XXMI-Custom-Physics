@@ -71,8 +71,8 @@ XXMI-Custom-Physics/
     │   └── panel.py            # XXMI_PHYS_PT_simulation 패널 UI (bl_order = 2)
     ├── injector/               # [패널 4] 모드 파일 분석, 버퍼 매칭 및 INI 주입
     │   ├── buffer_io.py        # Position.buf, CustomPhysicsMap.buf 바이너리 I/O
-    │   ├── hsr.py              # 붕괴: 스타레일(HSR) 2-Pass HLSL 생성 및 INI 주입
-    │   ├── zzz.py              # 젠레스 존 제로(ZZZ) 2-Pass HLSL 생성 및 INI 주입
+    │   ├── srmi.py              # 붕괴: 스타레일(SRMI) 2-Pass HLSL 생성 및 INI 주입
+    │   ├── zzmi.py              # 젠레스 존 제로(ZZMI) 2-Pass HLSL 생성 및 INI 주입
     │   ├── ini_parser.py       # 3DMigoto INI 섹션/리소스/키바인드 파서
     │   ├── loader.py           # 모드 폴더에서 Map.buf/INI 설정 역복원
     │   ├── operators.py        # 주입, 롤백, 설정 불러오기 오퍼레이터

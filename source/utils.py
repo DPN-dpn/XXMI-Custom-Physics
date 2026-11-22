@@ -11,15 +11,6 @@ PREVIEW_BASIS_TAG = "_xxmi_temp_basis"
 MERGE_MAT_PREFIX = "XXMI_Part_"
 MERGE_META_KEY = "xxmi_merged_parts_meta"
 
-BONE_TYPE_MAP = {
-    'BODY': 0,    # 신체 지지 본 (팔, 다리, 몸통, 머리 등 비물리 고정 본)
-    'BREAST': 1,  # 가슴 (흉곽 호흡 + 좌/우 관절 바운스)
-    'HAIR': 2,    # 머리카락 / 포니테일 / 트윈테일 / 리본
-    'SKIRT': 3,   # 스커트 / 코트 / 망토
-    'TAIL': 4,    # 꼬리
-    'WING': 5,    # 날개
-}
-
 
 def ensure_object_visible(context, obj):
     """AGENTS.md 컨벤션: 뷰포트 숨김/선택 불가 상태를 해제합니다."""

@@ -1,4 +1,5 @@
 import bpy
+import numpy as np
 from mathutils import Vector
 from mathutils.kdtree import KDTree
 from ..utils import (
@@ -7,7 +8,11 @@ from ..utils import (
     ensure_object_visible,
     ensure_all_objects_in_object_mode,
     get_local_axes,
+    read_vertex_group_arrays,
 )
+from ..bone.frames import morph_rest_frames, physics_rig
+from ..bone.regions import PhysicsRegions
+from .pose import capture_pose
 from .engine import (
     _PREVIEW_CACHE,
     preview_frame_handler,
@@ -59,6 +64,12 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
             self.report({'ERROR'}, "등록된 모핑 본 슬롯이나 가중치 버텍스 그룹이 없습니다. 먼저 1패널에서 슬롯을 생성하세요.")
             return {'CANCELLED'}
 
+        try:
+            morph_frames = morph_rest_frames(props, active_bones)
+        except ValueError as error:
+            self.report({'ERROR'}, str(error))
+            return {'CANCELLED'}
+
         # 2. 관련 메쉬 오브젝트 탐색
         active_vg_names = [f"XXMI_{bn}" for bn in active_bones]
         legacy_vg_names = ["XXMI_Breast_L", "XXMI_Breast_R"]
@@ -73,6 +84,7 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
             self.report({'ERROR'}, "물리 가중치가 적용된 메쉬 오브젝트를 찾을 수 없습니다.")
             return {'CANCELLED'}
 
+        regions = PhysicsRegions(props, active_bones)
         objects_data = []
 
         for obj in mesh_objs:
@@ -80,38 +92,26 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
             mesh = obj.data
             n_verts = len(mesh.vertices)
 
-            # 본별 가중치 배열 수집
-            weights_by_bone = {}
-            has_any_weights = False
-
-            for bn in active_bones:
-                vg = obj.vertex_groups.get(f"XXMI_{bn}")
-                # 레거시 매핑 호환
-                if not vg and bn.lower() in ("breast.l", "l"):
-                    vg = obj.vertex_groups.get("XXMI_Breast_L")
-                elif not vg and bn.lower() in ("breast.r", "r"):
-                    vg = obj.vertex_groups.get("XXMI_Breast_R")
-
-                w_arr = [0.0] * n_verts
-                if vg:
-                    vg_idx = vg.index
-                    for v in mesh.vertices:
-                        for g in v.groups:
-                            if g.group == vg_idx and g.weight > 1e-4:
-                                w_arr[v.index] = g.weight
-                                has_any_weights = True
-                weights_by_bone[bn] = w_arr
-
-            vg_rigid = obj.vertex_groups.get("XXMI_Role_Rigid")
-            rigid_flags = [False] * n_verts
-            if vg_rigid:
-                vr_idx = vg_rigid.index
-                for v in mesh.vertices:
-                    for g in v.groups:
-                        if g.group == vr_idx and g.weight > 0.5:
-                            rigid_flags[v.index] = True
-                            has_any_weights = True
-
+            group_map = {}
+            for name in active_bones:
+                group = obj.vertex_groups.get(f"XXMI_{name}")
+                if group is None and name.lower() in ("breast.l", "l"):
+                    group = obj.vertex_groups.get("XXMI_Breast_L")
+                elif group is None and name.lower() in ("breast.r", "r"):
+                    group = obj.vertex_groups.get("XXMI_Breast_R")
+                if group is not None:
+                    group_map[group.index] = name
+            group = obj.vertex_groups.get("XXMI_Role_Rigid")
+            if group is not None:
+                group_map[group.index] = "rigid"
+            values = read_vertex_group_arrays(obj, group_map)
+            zero = np.zeros(n_verts, dtype=np.float32)
+            columns, rigid = regions.mask(
+                obj, [values.get(name, zero) for name in active_bones], values.get("rigid", zero),
+            )
+            weights_by_bone = {name: col.tolist() for name, col in zip(active_bones, columns)}
+            rigid_flags = rigid.tolist()
+            has_any_weights = any(np.any(col > 1e-4) for col in columns)
             if not has_any_weights:
                 continue
 
@@ -125,6 +125,11 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
 
             sk = obj.shape_key_add(name=PREVIEW_SK_NAME, from_mix=False)
             sk.value = 1.0
+            reference = sk.relative_key.data
+            base_coords = [point.co.copy() for point in reference]
+            coordinates = np.empty(n_verts * 3, dtype=np.float32)
+            reference.foreach_get("co", coordinates)
+            sk.data.foreach_set("co", coordinates)
 
             active_indices = [
                 i for i in range(n_verts)
@@ -136,7 +141,7 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
                 "active_indices": active_indices,
                 "weights_by_bone": weights_by_bone,
                 "rigid_flags": rigid_flags,
-                "base_coords": [v.co.copy() for v in mesh.vertices],
+                "base_coords": base_coords,
                 "up_vec": up_local,
                 "right_vec": right_local,
                 "fwd_vec": fwd_local,
@@ -157,6 +162,9 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
 
         _PREVIEW_CACHE["objects_data"] = objects_data
         _PREVIEW_CACHE["active_bones"] = active_bones
+        _PREVIEW_CACHE["morph_frames"] = morph_frames
+        if morph_frames:
+            _PREVIEW_CACHE["pose_snapshot"] = capture_pose(context, physics_rig(props), morph_frames)
         _PREVIEW_CACHE["norm_factor"] = (1.0 / global_peak_w) if global_peak_w > 0.05 else 1.0
         _PREVIEW_CACHE["ode_state"] = {
             "bones": {},
@@ -164,8 +172,8 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
         }
         props.is_preview_running = True
 
-        if preview_frame_handler not in bpy.app.handlers.frame_change_pre:
-            bpy.app.handlers.frame_change_pre.append(preview_frame_handler)
+        if preview_frame_handler not in bpy.app.handlers.frame_change_post:
+            bpy.app.handlers.frame_change_post.append(preview_frame_handler)
 
         preview_frame_handler(context.scene)
 
@@ -181,8 +189,8 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
 
 class XXMI_OT_copy_physics_params_to_all(bpy.types.Operator):
     bl_idname = "object.xxmi_copy_physics_params_to_all"
-    bl_label = "모든 본에 현재 설정 일괄 복사"
-    bl_description = "현재 선택된 본의 가중치 및 물리 파라미터를 모든 본에 동일하게 복사합니다"
+    bl_label = "동일 종류 본에 현재 설정 복사"
+    bl_description = "현재 선택된 본의 가중치 및 물리 파라미터를 동일한 종류(모핑/헤어)의 다른 본들에 일괄 복사합니다"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -191,37 +199,35 @@ class XXMI_OT_copy_physics_params_to_all(bpy.types.Operator):
         return len(props.bone_items) > 1 and (0 <= props.bone_item_index < len(props.bone_items))
 
     def execute(self, context):
+        from ..core import get_bone_plugin
         props = context.scene.xxmi_custom_physics_props
         curr = props.bone_items[props.bone_item_index]
+        curr_btype = getattr(curr, "bone_type", "MORPH")
+        curr_plugin = get_bone_plugin(curr_btype)
 
         count = 0
         for i, item in enumerate(props.bone_items):
-            if i != props.bone_item_index:
-                # 가중치 설정 복사
-                item.peak_weight = curr.peak_weight
-                item.falloff_power = curr.falloff_power
-                item.smooth_iterations = curr.smooth_iterations
-                item.lock_registered_verts = curr.lock_registered_verts
-                # 물리 파라미터 복사
-                item.strength = curr.strength
-                item.speed = curr.speed
-                item.damping = curr.damping
-                item.inertia = curr.inertia
-                item.idle_motion = curr.idle_motion
-                count += 1
+            if i == props.bone_item_index:
+                continue
+            item_plugin = get_bone_plugin(getattr(item, "bone_type", "MORPH"))
+            if item_plugin.type_id != curr_plugin.type_id:
+                continue
+            curr_plugin.copy_params(curr, item)
+            count += 1
 
-        self.report({'INFO'}, f"본 '{curr.name}'의 가중치 및 물리 파라미터를 {count}개 본에 복사했습니다.")
+        self.report({'INFO'}, f"본 '{curr.name}'의 설정을 동일 종류의 본 {count}개에 복사했습니다.")
         return {'FINISHED'}
 
 
 class XXMI_OT_reset_physics_params(bpy.types.Operator):
     bl_idname = "object.xxmi_reset_physics_params"
     bl_label = "기본값으로 초기화"
-    bl_description = "현재 선택된 본 종류(바스트 모핑 / 힙 모핑)에 맞는 권장 기본값으로 가중치 및 물리 파라미터를 초기화합니다"
+    bl_description = "현재 선택된 본 종류 및 (헤어 부위 × 마디 수)에 맞는 권장 기본값으로 가중치 및 물리 파라미터를 초기화합니다"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         from ..bone.data import apply_bone_type_defaults
+        from ..core import get_bone_plugin
         props = context.scene.xxmi_custom_physics_props
 
         if 0 <= props.bone_item_index < len(props.bone_items):
@@ -229,7 +235,8 @@ class XXMI_OT_reset_physics_params(bpy.types.Operator):
             btype = getattr(curr, "bone_type", 'MORPH')
             apply_bone_type_defaults(curr, btype)
             apply_bone_type_defaults(props, btype)
-            type_label = "힙 모핑" if btype == 'HIP_MORPH' else "바스트 모핑"
+            plugin = get_bone_plugin(btype)
+            type_label = plugin.format_list_tag(curr)
             self.report({'INFO'}, f"본 '{curr.name}'의 가중치 및 물리 파라미터가 [{type_label}] 기본값으로 초기화되었습니다.")
         else:
             btype = getattr(props, "bone_type", 'MORPH')
@@ -251,8 +258,8 @@ def register():
 
 
 def unregister():
-    if preview_frame_handler in bpy.app.handlers.frame_change_pre:
-        bpy.app.handlers.frame_change_pre.remove(preview_frame_handler)
+    if _PREVIEW_CACHE["objects_data"]:
+        stop_physics_preview(bpy.context)
     for cls in reversed(classes):
         try:
             bpy.utils.unregister_class(cls)

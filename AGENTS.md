@@ -39,27 +39,41 @@ XXMI-Custom-Physics/
     ├── __init__.py             # 하위 모듈/패널 통합 레지스트리
     ├── utils.py                # 공통 상수, 좌표계/기하학 유틸리티, 공통 도움말 툴팁 오퍼레이터
     ├── properties.py           # UI 입력 및 상태 저장용 PropertyGroup (XXMI_PG_custom_physics_props)
-    ├── bone/                   # [패널 1] 1. 물리 본 & 웨이트 설정 (bl_order = 0)
+    ├── core/                   # [코어 API] 본 타입에 무관한 추상 인터페이스 및 범용 수학/위상 엔진
     │   ├── __init__.py
-    │   ├── operators.py        # 본 종류별 생성, 해부학적 물리 본 배치, Envelope 기반 가중치 베이크 및 동기화
-    │   └── panel.py            # XXMI_PHYS_PT_bone 패널 UI
+    │   ├── bone_plugin.py      # BoneTypePlugin 기반 클래스 및 레지스트리 (UI/생성/가중치/ODE/HLSL/블렌드 재매핑 API)
+    │   ├── math_weights.py     # 범용 돔/브릿지/좌표 동기화 수학 API
+    │   └── mesh_sync.py        # DSU 심 동기화, 라플라시안 스무딩, 다층 방사형 비침투 배리어, 경계 테이퍼
+    ├── bone/                   # [패널 1] 1. 물리 본 & 영역 설정 (bl_order = 0)
+    │   ├── __init__.py
+    │   ├── data.py / rig.py / weighting.py / operators.py / panel.py / ui_list.py
+    │   └── types/              # [본 종류별 완전 독립 플러그인 폴더] (각 폴더가 plugin, weighting, ode, hlsl 전담)
+    │       ├── __init__.py
+    │       ├── bust_morph/     # 바스트 모핑 본 ('MORPH')
+    │       ├── hip_morph/      # 힙 모핑 본 ('HIP_MORPH')
+    │       ├── hair_strand/    # 갈래형 헤어 본 ('HAIR_STRAND') + blend_remap.py
+    │       ├── hair_sheet/     # 와이드 헤어 본 ('HAIR_SHEET')
+    │       ├── hair_bun/       # 롤빵/덩어리 헤어 본 ('HAIR_BUN')
+    │       └── hair_ahoge/     # 바보털 본 ('HAIR_AHOGE')
     ├── rigid/                  # [패널 2] 2. 강체 설정 (bl_order = 1)
     │   ├── __init__.py
     │   ├── operators.py        # 다중 강체 슬롯 UIList 관리, 다중 메쉬 정점 바인딩 및 목표 본(Target Bone) 지정
     │   └── panel.py            # XXMI_PHYS_PT_rigid 패널 UI
     ├── simulation/             # [패널 3] 3. 물리 파라미터 & 프리뷰 (bl_order = 2)
     │   ├── __init__.py
-    │   ├── operators.py        # 뷰포트 실시간 바운스/관성/호흡 물리 프리뷰 (Shape Key 및 프레임 핸들러)
-    │   └── panel.py            # XXMI_PHYS_PT_simulation 패널 UI
+    │   ├── engine.py / operators.py / panel.py  # BoneTypePlugin API를 통한 뷰포트 실시간 프리뷰
     ├── injector/               # [패널 4] 4. 모드에 물리 주입 (bl_order = 3)
     │   ├── __init__.py
-    │   ├── operators.py        # .ini 및 Position.buf KD-Tree 매칭, CustomPhysicsBones/Map.buf 및 2-Pass HLSL 생성, .ini 주입/롤백
-    │   └── panel.py            # XXMI_PHYS_PT_injector 패널 UI
+    │   ├── buffer_io.py / ini_parser.py / loader.py / srmi.py / zzmi.py / operators.py / panel.py
     └── updater/                # [패널 5] 업데이트 (bl_order = 9, DEFAULT_CLOSED)
         ├── __init__.py
         ├── operators.py        # GitHub 최신 릴리스 확인, 자동 다운로드/설치, 저장소 열기 오퍼레이터
         └── panel.py            # XXMI_PHYS_PT_updater 패널 UI
 ```
+
+> **아키텍처 절대 규칙 (코어 API ↔ 본 폴더 완전 분리)**:
+> - `source/core/`, `source/bone/`(공통 오케스트레이터), `source/simulation/`, `source/injector/`는 **API와 범용 오케스트레이션만 제공**하며, 특정 본 종류(`MORPH`, `HAIR_*` 등)의 전용 수식·상수·HLSL·버퍼 재매핑·UI 분기를 직접 하드코딩하지 않습니다.
+> - 본 종류별 모든 고유 구현(UI 버튼, 기본값, 리그 배치, 가중치, 뷰포트 ODE, 인게임 HLSL, `vb2` 재매핑 등)은 반드시 `source/bone/types/<본종류>/` 폴더 내부에만 작성하고, 필요한 확장 지점이 생기면 먼저 `BoneTypePlugin`(`source/core/bone_plugin.py`)에 범용 API를 추가한 뒤 해당 본 폴더에서 구현합니다.
 
 ---
 
@@ -103,7 +117,7 @@ XXMI-Custom-Physics/
    - 블렌더에서 1개의 정점이 익스포트 시 UV 경계나 날카로운 모서리(Sharp Edge)에서 여러 개의 `.buf` 정점으로 분리됩니다.
    - 모든 스키닝 가중치 계산, 정규화, 스무딩, 비침투 처리가 끝난 **절대 최종 단계**에서 3D 공간 상의 동일 좌표(기본 $1.2\text{mm}$ 이내, DSU 그룹)를 공유하는 모든 분리 정점의 가중치를 100% 동일하게 일치시켜야 인게임에서 메쉬가 찢어지지 않습니다.
 7. **물리 ODE 파라미터 완전 일치화 (Blender Preview ↔ In-Game HLSL)**:
-   - 블렌더 뷰포트 프리뷰(`engine.py`)와 인게임 셰이더(`hsr.py`, `zzz.py`)의 물리 적분 공식(4-Substep Symplectic Euler)과 감쇠비(`damp = 2.0 * omega * (damping * 0.55)`), 관성비(`12.0 * inertia`), 최대 변위 클램프(`0.035 * max_strength`)를 100% 일치시켜 블렌더 프리뷰와 인게임 모션의 차이를 없앱니다.
+   - 블렌더 뷰포트 프리뷰(`engine.py`)와 인게임 셰이더(`srmi.py`, `zzmi.py`)의 물리 적분 공식(4-Substep Symplectic Euler)과 감쇠비(`damp = 2.0 * omega * (damping * 0.55)`), 관성비(`12.0 * inertia`), 최대 변위 클램프(`0.035 * max_strength`)를 100% 일치시켜 블렌더 프리뷰와 인게임 모션의 차이를 없앱니다.
    - 블렌더 프리뷰 시 몸통 회전 요(Yaw) 및 롤(Roll)에 의한 좌/우 차동 가속도를 부여하여 대칭 본들이 완전히 독립된 3D 물리 거동을 보이도록 합니다.
 8. **강체 악세서리(Rigid Accessory) 다중 오브젝트 일체화 및 뚫림 원천 차단 (절대 규칙)**:
    - **단일 슬롯 = 단일 강체 조립체 (Single Rigid Assembly)**: 하나의 강체 슬롯(`XXMI_PG_rigid_item`)에 등록된 정점들은 서로 다른 오브젝트(`Hair`, `Body`, `Costume` 등)로 나뉘어 있더라도 반드시 **100.000% 완벽히 동일한 단일 가중치 벡터$(w_0, w_1, \dots, w_N)$**를 공유해야 합니다 (예: `Hair`의 무전기 본체와 `Body`의 무전기 케이스/파우치).

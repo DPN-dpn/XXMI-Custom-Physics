@@ -1,15 +1,8 @@
 import bpy
+from .bone.types import get_bone_type_enum_items, get_bone_plugin, get_all_bone_plugins
 
 
-BONE_TYPE_ITEMS = [
-    ('MORPH', "바스트 모핑 본 (가슴)", "흉부/가슴 부위에 최적화된 전후·상하 탄성 및 호흡 모핑 물리 본", 'HEART', 0),
-    ('HIP_MORPH', "힙 모핑 본 (엉덩이)", "둔부/엉덩이 부위에 최적화된 상하 리프트·둔부 회전호 및 보행 관성 모핑 물리 본", 'FORCE_HARMONIC', 1),
-    # 추후 다관절 체인 / 방사형 물리 본 지원 시 활성화 예정:
-    # ('TAIL', "꼬리 본 (다관절 체인)", "순차적으로 연결된 다관절 FK 체인 물리 본 (꼬리 등)", 'BONE_DATA', 2),
-    # ('HAIR', "헤어 본 (다관절 체인)", "중력과 관성을 따르는 헤어/포니테일 체인 물리 본", 'STRANDS', 3),
-    # ('SKIRT', "스커트 본 (방사형 체인)", "원형/방사형으로 배치되는 의상/스커트 물리 본", 'MESH_GRID', 4),
-    # ('WING', "날개 본 (관절 플랩)", "좌우 관절 회전 및 펄럭임 날개 물리 본", 'OUTLINER_OB_ARMATURE', 5),
-]
+BONE_TYPE_ITEMS = get_bone_type_enum_items()
 
 
 def on_bone_item_name_update(self, context):
@@ -25,6 +18,21 @@ def on_bone_item_type_update(self, context):
         from .bone.data import apply_bone_type_defaults
         from .bone.rig import sync_slot_bone_to_rig
         apply_bone_type_defaults(self, self.bone_type)
+        if context is not None:
+            sync_slot_bone_to_rig(context, self, is_initial_create=False)
+    except Exception:
+        pass
+
+
+def on_chain_config_update(self, context):
+    try:
+        if getattr(self, "_suppress_plugin_update", False):
+            return
+        from .bone.data import apply_bone_type_defaults
+        from .bone.rig import sync_slot_bone_to_rig
+        btype = getattr(self, "bone_type", 'MORPH')
+        if get_bone_plugin(btype).is_chain:
+            apply_bone_type_defaults(self, btype)
         if context is not None:
             sync_slot_bone_to_rig(context, self, is_initial_create=False)
     except Exception:
@@ -79,29 +87,30 @@ class XXMI_PG_bone_item(bpy.types.PropertyGroup):
         description="이 본 슬롯에 등록된 총 정점 개수입니다"
     )
 
-    # ── 다관절 체인(꼬리/헤어/스커트/날개) 전용 파라미터 ──
+    # ── 다관절 체인 본 공통 구조 파라미터 ──
     chain_segments: bpy.props.IntProperty(
-        name="체인 관절 개수",
-        description="꼬리나 헤어 본 체인의 마디(관절) 개수입니다 (기본값: 4)",
-        default=4,
+        name="마디(관절) 수",
+        description="다관절 체인의 마디(관절) 개수입니다 (1~8)",
+        default=3,
         min=1,
-        max=16
+        max=8,
+        update=on_chain_config_update
     )
-    gravity_factor: bpy.props.FloatProperty(
-        name="중력 영향력",
-        description="체인이 아래로 처지는 중력의 영향도입니다 (기본값: 1.0)",
-        default=1.0,
+    stiffness: bpy.props.FloatProperty(
+        name="마디 굽힘 강성",
+        description="관절 마디 간의 굽힘 저항력입니다",
+        default=0.35,
         min=0.0,
-        max=2.0,
+        max=1.0,
         step=5,
         precision=2
     )
-    stiffness: bpy.props.FloatProperty(
-        name="관절 뻣뻣함 (강성)",
-        description="체인 관절 간의 굽힘 저항력입니다 (기본값: 0.5)",
-        default=0.5,
+    gravity_factor: bpy.props.FloatProperty(
+        name="중력 계수",
+        description="중력 계수 (기본 0.0)",
+        default=0.0,
         min=0.0,
-        max=1.0,
+        max=2.0,
         step=5,
         precision=2
     )
@@ -248,6 +257,20 @@ class XXMI_PG_custom_physics_props(bpy.types.PropertyGroup):
         items=BONE_TYPE_ITEMS,
         default='MORPH'
     )
+    chain_segments: bpy.props.IntProperty(
+        name="마디(관절) 수",
+        description="새로 생성할 헤어 본의 마디(관절) 개수입니다 (1~8, 기본값: 3)",
+        default=3,
+        min=1,
+        max=8
+    )
+    sheet_columns: bpy.props.IntProperty(
+        name="가로 분할 줄 수",
+        description="와이드 헤어 본 생성 시 넓은 통짜 머리를 좌우 몇 줄의 독립 체인으로 나누어 생성할지 지정합니다 (기본값: 3)",
+        default=3,
+        min=2,
+        max=8
+    )
 
     # ── 다중 물리 본 목록 ──
     bone_items: bpy.props.CollectionProperty(
@@ -383,16 +406,32 @@ class XXMI_PG_custom_physics_props(bpy.types.PropertyGroup):
         name="대상 게임",
         description="물리를 적용할 모드의 대상 게임입니다",
         items=[
-            ('ZZZ', "젠레스 존 제로 (ZZMI)", "젠레스 존 제로 모드 전용으로 최적화하여 주입합니다"),
-            ('HSR', "붕괴: 스타레일 (SRMI)", "붕괴: 스타레일 모드 전용으로 최적화하여 주입합니다"),
+            ('ZZMI', "젠레스 존 제로 (ZZMI)", "젠레스 존 제로 모드 전용으로 최적화하여 주입합니다"),
+            ('SRMI', "붕괴: 스타레일 (SRMI)", "붕괴: 스타레일 모드 전용으로 최적화하여 주입합니다"),
+            ('GIMI', "원신 (GIMI)", "별도 GIMI 공용 런타임용 물리 데이터를 내보냅니다"),
         ],
-        default='ZZZ'
+        default='ZZMI'
     )
 
     target_mod_dir: bpy.props.StringProperty(
         name="모드 폴더",
         description="물리를 적용할 모드 폴더 경로입니다",
         subtype='NONE'
+    )
+
+    gimi_position_resource: bpy.props.StringProperty(
+        name="Position 리소스",
+        description="비워두면 웨이트가 일치하는 원신 Position 리소스를 모두 사용합니다",
+    )
+
+    gimi_match_tolerance: bpy.props.FloatProperty(
+        name="정점 매칭 거리",
+        description="Blender와 원신 버퍼 사이의 최대 위치 차이",
+        default=0.0008,
+        min=0.00001,
+        max=0.02,
+        precision=4,
+        subtype='DISTANCE',
     )
 
     merge_existing: bpy.props.BoolProperty(
@@ -422,6 +461,10 @@ classes = (
 
 
 def register():
+    for plugin in get_all_bone_plugins():
+        extra_ann = plugin.get_bone_item_annotations()
+        if extra_ann:
+            XXMI_PG_bone_item.__annotations__.update(extra_ann)
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.xxmi_custom_physics_props = bpy.props.PointerProperty(

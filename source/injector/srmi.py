@@ -1,0 +1,436 @@
+import os
+from ..bone.data import get_bone_params
+from .ini_parser import _clean_injected_lines, backup_ini_file
+from .shared_runtime import (
+    ACTOR_MOTION_HLSL,
+    DEFORM_GROUPS,
+    DEFORM_THREADS,
+    MORPH_SWING_HLSL,
+    ShaderConfig,
+    actor_tracking_ini,
+    available,
+    morph_frames_resource,
+    rest_positions,
+    rounded_bone_configs,
+    run_shader,
+    shader_resources,
+)
+
+
+def export_vertex_physics_config_srmi(export_dir, idx, vertex_count, props, peak_weight=1.0, root_indices=None, rest_roots=None, rest_tips=None):
+    """
+    SRMI 물리 설정을 저장하거나 런타임 모션 및 변형 셰이더를 생성합니다.
+    """
+    from ..core import get_bone_plugin, get_all_bone_plugins
+
+    active_bones = [it.name for it in getattr(props, "bone_items", []) if it.name.strip()]
+    num_bones = max(1, len(active_bones))
+
+    if root_indices is None or len(root_indices) == 0:
+        root_indices = [0] * num_bones
+    elif len(root_indices) < num_bones:
+        root_indices = list(root_indices) + [root_indices[0]] * (num_bones - len(root_indices))
+
+    bone_configs = []
+    bone_scales = []
+    bone_peak_ws = []
+    bone_param0s = []
+    bone_type_ids = []
+    max_strength = 0.1
+    max_disp_scale = 0.035
+
+    for b_idx in range(num_bones):
+        b_name = active_bones[b_idx] if b_idx < len(active_bones) else f"Bone_{b_idx}"
+        params = get_bone_params(props, b_name)
+        btype_str = params.get("bone_type", "MORPH")
+        plugin = get_bone_plugin(btype_str)
+        btype_id = plugin.resolve_shader_type_id(params)
+        rt_entry = root_indices[b_idx] if root_indices[b_idx] is not None else 0
+        sign_x = 1.0 if (b_idx % 2 == 0) else -1.0
+        if isinstance(rt_entry, (tuple, list)) and len(rt_entry) >= 2:
+            root_v = max(0, int(rt_entry[0]))
+            aux_v = max(0, int(rt_entry[1]))
+            if len(rt_entry) >= 3 and rt_entry[2] is not None:
+                btype_id = int(rt_entry[2])
+            if len(rt_entry) >= 4 and rt_entry[3] is not None:
+                sign_x = 1.0 if float(rt_entry[3]) >= 0.0 else -1.0
+        else:
+            root_v = max(0, int(rt_entry)) if rt_entry else 0
+            aux_v = root_v
+
+        peak_w = max(0.05, float(params["peak_weight"]))
+        c_segs = max(1, min(8, int(params.get("chain_segments", 3))))
+        cfg_dict = plugin.pack_shader_motion_config(params)
+        strength = plugin.get_effective_strength(params)
+        max_disp_scale = max(max_disp_scale, plugin.ingame_max_disp_scale)
+        p0 = plugin.pack_shader_vertex_params(params)
+
+        max_strength = max(max_strength, strength)
+        bone_scales.append((1.0 / peak_w) * strength)
+        bone_peak_ws.append(peak_w)
+        bone_type_ids.append(btype_id)
+        bone_param0s.append(tuple(round(value, 4) for value in p0))
+        bone_configs.append((
+            root_v, aux_v, btype_id, c_segs,
+            cfg_dict["stiff_k"], cfg_dict["damp_c"], cfg_dict["inertia"], cfg_dict["idle"],
+            cfg_dict["speed"], cfg_dict["whip"], cfg_dict["gravity"], sign_x, cfg_dict["head_cancel"]
+        ))
+
+    config = ShaderConfig(num_bones)
+    config.scalar("VERTEX_COUNT", "uint", vertex_count)
+    config.scalar("MAX_DISP", "float", round(max_disp_scale * max_strength, 4))
+    config.array("BONE_SCALE", "float", [round(value, 4) for value in bone_scales])
+    config.array("PEAK_WEIGHT", "float", [round(value, 4) for value in bone_peak_ws])
+    config.array("BONE_TYPE", "uint", bone_type_ids)
+    config.vectors("BONE_PARAM0", 4, bone_param0s)
+    roots, tips = rest_positions(num_bones, rest_roots, rest_tips)
+    config.vectors("BONE_REST_ROOT", 3, roots)
+    config.vectors("BONE_REST_TIP", 3, tips)
+    config.configs(rounded_bone_configs(bone_configs))
+    if export_dir is not None:
+        return config.write(export_dir, f"CustomPhysicsConfig_{idx}")
+
+    plugins_by_id = {p.shader_type_id: p for p in get_all_bone_plugins()}
+    plugin_motion_hlsl = "\n".join(p.get_shader_motion_hlsl() for p in plugins_by_id.values() if p.get_shader_motion_hlsl())
+    plugin_vertex_hlsl = "\n".join(p.get_shader_vertex_hlsl() for p in plugins_by_id.values() if p.get_shader_vertex_hlsl())
+
+    motion_dispatch_lines = []
+    vertex_dispatch_lines = []
+    for tid, p in sorted(plugins_by_id.items()):
+        motion_call = p.srmi_motion_call or p.shader_motion_call
+        if motion_call:
+            kw = "if" if not motion_dispatch_lines else "else if"
+            motion_dispatch_lines.append(f"                    {kw} (cfg.bone_type == {tid}) {{\n                        {motion_call}\n                    }}")
+        if p.shader_vertex_call and tid != 0:
+            vertex_dispatch_lines.append(f"    if (bt == {tid}) return {p.shader_vertex_call};")
+    motion_dispatch_hlsl = " ".join(motion_dispatch_lines) if motion_dispatch_lines else "SimulateBust(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel);"
+    vertex_dispatch_hlsl = "\n".join(vertex_dispatch_lines)
+    default_vertex_call = plugins_by_id[0].shader_vertex_call if 0 in plugins_by_id else "ApplyDisp_Bust(b, w, v_pos)"
+
+    hlsl_code = f"""// ============================================================================
+// XXMI Custom Physics - SRMI Compute Shader (Modular Plugin Architecture)
+// ============================================================================
+struct Vertex {{
+    float3 position;
+    float3 normal;
+    float4 tangent;
+}};
+
+Texture1D<float4> IniParams : register(t120);
+StructuredBuffer<Vertex> LiveMesh : register(t50);
+StructuredBuffer<Vertex> BaseMesh : register(t52);
+StructuredBuffer<float> Weights : register(t53);
+RWStructuredBuffer<Vertex> Output : register(u5);
+RWStructuredBuffer<float4> PhysState : register(u6);
+
+{config.hlsl()}
+
+{plugin_motion_hlsl}
+
+{ACTOR_MOTION_HLSL}
+
+{plugin_vertex_hlsl}
+
+float3 ApplyBoneDisplacement(uint b, float w, float3 v_pos) {{
+    uint bt = BONE_TYPE(b);
+{vertex_dispatch_hlsl}
+    return {default_vertex_call};
+}}
+
+void UpdateMotion() {{
+        float time = IniParams.Load(int2(87, 0)).x;
+
+        for (uint b = 0; b < NUM_BONES; b++) {{
+            uint base_idx = b * 8;
+            float4 s0 = PhysState[base_idx + 0];
+            float4 s1 = PhysState[base_idx + 1];
+            float4 s2 = PhysState[base_idx + 2];
+            float4 s3 = PhysState[base_idx + 3];
+            float4 s4 = PhysState[base_idx + 4];
+            float4 s5 = PhysState[base_idx + 5];
+            float4 s6 = PhysState[base_idx + 6];
+
+            float3 prev_disp  = s0.xyz;
+            float  wave_phase = s0.w;
+            float3 spring_vel = s1.xyz;
+            float  prev_time  = s1.w;
+            float3 prev_root  = s2.xyz;
+            float  init_flag  = s2.w;
+            float3 tip_disp   = s3.xyz;
+            float3 tip_vel    = s4.xyz;
+            float3 d3         = s5.xyz;
+            float3 v3         = s6.xyz;
+
+            BoneConfig cfg = BONES(b);
+            float3 curr_root = 0.55 * LiveMesh[cfg.root_idx].position + 0.45 * LiveMesh[cfg.aux_idx].position;
+            float root_len = length(curr_root);
+            if (!(root_len > 1e-4 && root_len < 1000.0)) {{
+                curr_root = prev_root;
+            }}
+
+            if (init_flag < 0.5) {{
+                prev_disp  = float3(0.0, 0.0, 0.0);
+                spring_vel = float3(0.0, 0.0, 0.0);
+                tip_disp   = float3(0.0, 0.0, 0.0);
+                tip_vel    = float3(0.0, 0.0, 0.0);
+                d3         = float3(0.0, 0.0, 0.0);
+                v3         = float3(0.0, 0.0, 0.0);
+                wave_phase = (cfg.side_sign >= 0.0) ? 0.0 : 1.7;
+                prev_root  = curr_root;
+                prev_time  = time;
+                init_flag  = 1.0;
+            }} else {{
+                float raw_dt = time - prev_time;
+                if (abs(raw_dt) > 0.0005) {{
+                    float dt = clamp(raw_dt, 0.002, 0.04);
+                    float3 delta = StabilizeActorDelta(curr_root - prev_root, curr_root, time, raw_dt, NUM_BONES);
+
+                    if (length(delta) > 0.25 || raw_dt < 0.0 || raw_dt > 0.15) {{
+                        delta = float3(0.0, 0.0, 0.0);
+                        spring_vel = float3(0.0, 0.0, 0.0);
+                        tip_vel = float3(0.0, 0.0, 0.0);
+                        v3 = float3(0.0, 0.0, 0.0);
+                    }}
+
+                    float3 raw_vel = delta / dt;
+                    float sub_dt = dt * 0.25;
+
+{motion_dispatch_hlsl}
+
+                    prev_root = curr_root;
+                    prev_time = time;
+                }}
+            }}
+
+            PhysState[base_idx + 0] = float4(prev_disp, wave_phase);
+            PhysState[base_idx + 1] = float4(spring_vel, prev_time);
+            PhysState[base_idx + 2] = float4(prev_root, init_flag);
+            PhysState[base_idx + 3] = float4(tip_disp, 0.0);
+            PhysState[base_idx + 4] = float4(tip_vel, 0.0);
+            PhysState[base_idx + 5] = float4(d3, 0.0);
+            PhysState[base_idx + 6] = float4(v3, 0.0);
+        }}
+}}
+
+{MORPH_SWING_HLSL}
+
+void DeformVertex(uint i) {{
+    Vertex v = BaseMesh[i];
+    uint weight_offset = i * (NUM_BONES + 1);
+
+    float3 total_disp = float3(0.0, 0.0, 0.0);
+    float sum_w = 0.0;
+    bool has_frames = HasMorphFrames(NUM_BONES);
+    float4 morph_real = float4(0, 0, 0, 1);
+    float4 morph_dual = 0;
+
+    for (uint b = 0; b < NUM_BONES; b++) {{
+        float w = Weights[weight_offset + b];
+        if (w > 0.0001) {{
+            if (has_frames && MorphFrames[1 + b * 2].w > 1e-5) {{
+                BlendMorphSwing(b, w, ApplyBoneDisplacement(b, 1.0, v.position), morph_real, morph_dual);
+            }} else {{
+                total_disp += ApplyBoneDisplacement(b, w, v.position);
+            }}
+            sum_w += w;
+        }}
+    }}
+
+    if (sum_w > 0.0001) {{
+        if (has_frames) ApplyMorphSwing(v, morph_real, morph_dual);
+        float d_len = length(total_disp);
+        if (d_len > MAX_DISP && d_len > 1e-5) {{
+            total_disp = (total_disp / d_len) * MAX_DISP;
+        }}
+
+        v.position += total_disp;
+
+        if (Weights[weight_offset + NUM_BONES] < 0.5) {{
+            v.normal = normalize(v.normal + total_disp * 2.5);
+        }}
+    }}
+
+    Output[i] = v;
+}}
+"""
+    motion = hlsl_code + f"""[numthreads(1, 1, 1)]
+void main() {{
+    UpdateMotion();
+}}
+"""
+    deform = hlsl_code + f"""[numthreads({DEFORM_THREADS}, 1, 1)]
+void main(uint3 threadID : SV_DispatchThreadID) {{
+    for (uint i = threadID.x; i < VERTEX_COUNT; i += {DEFORM_THREADS * DEFORM_GROUPS}) {{
+        DeformVertex(i);
+    }}
+}}
+"""
+    return motion, deform
+
+
+def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_bones=1, *, has_morph_frames=False):
+    """
+    SRMI .ini 파일에 커스텀 물리 셰이더 및 리소스 주입 (N-Bone 지원)
+    """
+    if not os.path.exists(ini_path):
+        return
+
+    with open(ini_path, 'r', encoding='utf-8', errors='ignore') as f:
+        raw_lines = f.readlines()
+
+    clean_lines, _ = _clean_injected_lines(raw_lines)
+    toggle_key = getattr(props, "debug_toggle_key", "h").strip() or "h"
+
+    breast_entries = [e for e in matched_buffers if e[4]]
+    if not breast_entries:
+        return
+
+    if master_idx is None:
+        master_entry = max(breast_entries, key=lambda e: e[3])
+        master_idx = master_entry[0]
+    else:
+        master_entry = next((e for e in breast_entries if e[0] == master_idx), breast_entries[0])
+
+    master_buf_filename = master_entry[2]
+    master_draw_sec = master_entry[8].strip().lower()
+
+    # blend_sec -> entry 매핑 (대소문자 무시)
+    blend_sec_map = {}
+    for entry in breast_entries:
+        blend_sec_name = entry[7].strip().lower()
+        if blend_sec_name:
+            blend_sec_map[blend_sec_name] = entry
+
+    out_lines = []
+    current_sec = None
+    motion_injected = False
+    physics_guard = f"{available('SRMI')} && $xxmi_phys_enable == 1"
+
+    for line in clean_lines:
+        l_strip = line.strip()
+        ll = l_strip.lower()
+
+        if l_strip.startswith('[') and l_strip.endswith(']'):
+            current_sec = l_strip[1:-1].strip()
+            motion_injected = False
+            out_lines.append(line)
+            continue
+
+        # 1. Blend 섹션 (DRAW_TYPE == 8 내부의 Resource\\SRMI\\PositionBuffer 교체)
+        if current_sec and current_sec.lower() in blend_sec_map:
+            entry = blend_sec_map[current_sec.lower()]
+            idx = entry[0]
+
+            if ll.partition("=")[0].strip() == r"resource\srmi\positionbuffer":
+                indent = line[:len(line) - len(line.lstrip())]
+
+                out_lines.append(f"{indent}; [XXMI-PHYSICS-VB-START]\n")
+                out_lines.append(f"{indent}; [XXMI-PHYSICS-ORIG] {l_strip}\n")
+                out_lines.append(f"{indent}if {physics_guard}\n")
+                out_lines.append(f"{indent}    run = CommandListPhysics_{idx}\n")
+                out_lines.append(f"{indent}    Resource\\SRMI\\PositionBuffer = ref ResourcePhysicsAnimated_{idx}\n")
+                out_lines.append(f"{indent}else\n")
+                out_lines.append(f"{indent}    {l_strip}\n")
+                out_lines.append(f"{indent}endif\n")
+                out_lines.append(f"{indent}; [XXMI-PHYSICS-VB-END]\n")
+                continue
+
+        # 2. DrawIndexed 섹션 (실시간 뼈대 애니메이션 관성 추적: LiveMesh = copy vb0)
+        if current_sec and current_sec.lower() == master_draw_sec and not motion_injected:
+            if ll.startswith("drawindexed") or ll.startswith("draw "):
+                indent = line[:len(line) - len(line.lstrip())]
+                out_lines.append(f"{indent}; [XXMI-PHYSICS-MOTION-START]\n")
+                out_lines.append(f"{indent}if {physics_guard}\n")
+                out_lines.append(f"{indent}    ResourceLiveMesh_{master_idx} = copy vb0\n")
+                out_lines.append(f"{indent}endif\n")
+                out_lines.append(f"{indent}; [XXMI-PHYSICS-MOTION-END]\n")
+                motion_injected = True
+
+        out_lines.append(line)
+
+    footer = "; [XXMI-PHYSICS-START]\n"
+    if clean_lines and clean_lines[-1].strip():
+        footer = "\n" + footer
+
+    footer += f"""[Constants]
+global persist $xxmi_phys_enable = 1
+
+[KeyXXMIPhysToggle]
+Key = {toggle_key}
+type = cycle
+$xxmi_phys_enable = 1, 0
+run = CommandListXXMIPhysNotify
+
+[CommandListXXMIPhysNotify]
+; The key command list reads the value before the cycle.
+if $xxmi_phys_enable == 0
+    pre Resource\\ShaderFixes\\help.ini\\Notification = ResourceXXMIPhysOn
+else
+    pre Resource\\ShaderFixes\\help.ini\\Notification = ResourceXXMIPhysOff
+endif
+pre run = CustomShader\\ShaderFixes\\help.ini\\FormatText
+pre $\\ShaderFixes\\help.ini\\notification_timeout = time + 1.0
+
+[ResourceXXMIPhysOn]
+type = Buffer
+data = "Custom Physics: ON"
+
+[ResourceXXMIPhysOff]
+type = Buffer
+data = "Custom Physics: OFF"
+
+{shader_resources(f"ResourcePhysicsTrack_{master_idx}", f"CustomPhysicsTrack_{master_idx}")}[ResourceLiveMesh_{master_idx}]
+type = StructuredBuffer
+stride = 40
+filename = {master_buf_filename}
+
+[ResourcePhysicsState_{master_idx}]
+type = RWStructuredBuffer
+stride = 16
+filename = CustomPhysics/CustomPhysicsState_{master_idx}.buf
+
+"""
+
+
+    for entry in breast_entries:
+        idx, res_name, buf_filename, v_count, has_breast = entry[:5]
+        orig_cs_res = f"{res_name}CS"
+
+        footer += f"""[CommandListPhysics_{idx}]
+x87 = time
+cs-t120 = IniParams
+cs-t50 = ref ResourceLiveMesh_{master_idx}
+cs-t52 = ref {orig_cs_res}
+cs-t53 = ref ResourcePhysicsMap_{idx}
+cs-u5 = ResourcePhysicsAnimated_{idx}
+cs-u6 = ResourcePhysicsState_{master_idx}
+cs-t55 = ref ResourcePhysicsConfig_{idx}
+{actor_tracking_ini("SRMI", master_idx)}
+{run_shader("SRMI", "Motion")}
+{f"cs-t57 = ref ResourcePhysicsMorphFrames_{idx}" if has_morph_frames else "cs-t57 = null"}
+{run_shader("SRMI", "Deform")}
+cs-t57 = null
+cs-t55 = null
+cs-u5 = null
+cs-u6 = null
+cs-t50 = null
+cs-t52 = null
+cs-t53 = null
+
+{shader_resources(f"ResourcePhysicsConfig_{idx}", f"CustomPhysicsConfig_{idx}")}{morph_frames_resource(idx) if has_morph_frames else ""}[ResourcePhysicsAnimated_{idx}]
+type = RWStructuredBuffer
+stride = 40
+filename = {buf_filename}
+
+[ResourcePhysicsMap_{idx}]
+type = StructuredBuffer
+stride = 4
+filename = CustomPhysics/CustomPhysicsMap_{idx}.buf
+
+"""
+
+    footer += "; [XXMI-PHYSICS-END]\n"
+    out_lines.append(footer)
+
+    with open(ini_path, 'w', encoding='utf-8') as f:
+        f.writelines(out_lines)

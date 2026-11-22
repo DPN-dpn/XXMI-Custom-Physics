@@ -1,0 +1,240 @@
+"""Binary configuration and INI bindings for the versioned ZZMI/SRMI runtimes."""
+
+from pathlib import Path
+from struct import pack
+
+
+CONFIG_SLOT = 55
+DEFORM_GROUPS = 256
+DEFORM_THREADS = 64
+
+BONE_CONFIG = (("root_idx", "uint"), ("aux_idx", "uint"), ("bone_type", "uint"),
+               ("chain_segs", "uint"), ("stiff_k", "float"), ("damp_c", "float"),
+               ("inertia_scale", "float"), ("idle_scale", "float"), ("speed", "float"),
+               ("whip_extra", "float"), ("gravity_factor", "float"),
+               ("side_sign", "float"), ("head_cancel", "float"))
+
+
+def namespace(game):
+    return f"XXMIPhysics{game}V1"
+
+
+def available(game):
+    return rf"$\{namespace(game)}\available == 1"
+
+
+def run_shader(game, stage):
+    return rf"run = CustomShader\{namespace(game)}\{stage}"
+
+
+def shader_resources(section, filename):
+    return f"""[{section}]
+type = StructuredBuffer
+stride = 4
+filename = CustomPhysics/{filename}.buf
+
+"""
+
+
+class ShaderConfig:
+    """Store each field in 32-bit words, using the same layout for Python and HLSL."""
+
+    def __init__(self, num_bones):
+        self.num_bones = num_bones
+        self.header = []
+        self.bone_fields = []
+        self.scalar("NUM_BONES", "uint", num_bones)
+
+    def scalar(self, name, kind, value):
+        self.header.append((name, (kind,), [value]))
+
+    def vector(self, name, value):
+        self.header.append((name, ("float",) * len(value), [value]))
+
+    def array(self, name, kind, values):
+        self.bone_fields.append((name, (kind,), values))
+
+    def vectors(self, name, width, values):
+        self.bone_fields.append((name, ("float",) * width, values))
+
+    def configs(self, values):
+        self.bone_fields.append(("BONES", tuple(kind for _, kind in BONE_CONFIG), values))
+
+    def write(self, export_dir, stem):
+        payload = bytearray()
+        for name, kinds, values in self.header + self.bone_fields:
+            fmt = "<" + "".join("I" if kind == "uint" else "f" for kind in kinds)
+            for value in values:
+                packed = (value,) if len(kinds) == 1 else value
+                payload.extend(pack(fmt, *packed))
+        path = Path(export_dir) / f"{stem}.buf"
+        path.write_bytes(payload)
+        return path
+
+    def hlsl(self):
+        lines = [f"StructuredBuffer<uint> PhysicsConfig : register(t{CONFIG_SLOT});"]
+        if any(name == "BONES" for name, _, _ in self.bone_fields):
+            members = "\n".join(f"    {kind} {name};" for name, kind in BONE_CONFIG)
+            lines.extend(("struct BoneConfig {", members, "};"))
+        header_width = sum(len(kinds) for _, kinds, _ in self.header)
+        header_offset = 0
+        bone_offset = 0
+        fields = [(False, field) for field in self.header]
+        fields.extend((True, field) for field in self.bone_fields)
+        for indexed, (name, kinds, _) in fields:
+            width = len(kinds)
+            kind = kinds[0] if width == 1 else f"float{width}"
+            if indexed:
+                offset = f"{header_width} + NUM_BONES * {bone_offset} + b * {width}"
+                bone_offset += width
+            else:
+                offset = str(header_offset)
+                header_offset += width
+            words = [f"PhysicsConfig[{offset} + {i}]" for i in range(width)]
+            values = [f"asfloat({word})" if t == "float" else word for t, word in zip(kinds, words)]
+            if name == "BONES":
+                assignments = " ".join(
+                    f"cfg.{field} = {value};" for (field, _), value in zip(BONE_CONFIG, values)
+                )
+                lines.append(f"BoneConfig BONES(uint b) {{ BoneConfig cfg; {assignments} return cfg; }}")
+            else:
+                expression = values[0] if width == 1 else f"{kind}({', '.join(values)})"
+                if indexed:
+                    lines.append(f"{kind} {name}(uint b) {{ return {expression}; }}")
+                else:
+                    lines.append(f"#define {name} ({expression})")
+        return "\n".join(lines)
+
+
+def rest_positions(num_bones, roots, tips, default_root=(0.0, 0.0, 1.5)):
+    root_values, tip_values = [], []
+    for index in range(num_bones):
+        root = roots[index] if roots and index < len(roots) else None
+        root = default_root if root is None else root
+        tip = tips[index] if tips and index < len(tips) else None
+        tip = (root[0], root[1], root[2] - 0.8) if tip is None else tip
+        root_values.append(tuple(round(value, 6) for value in root))
+        tip_values.append(tuple(round(value, 6) for value in tip))
+    return root_values, tip_values
+
+
+def rounded_bone_configs(configs):
+    return [(*cfg[:4], *(round(value, 4) for value in cfg[4:])) for cfg in configs]
+
+
+def export_actor_anchors(export_dir, idx, positions, eligible):
+    """Pick a wide, non-collinear triangle outside the modder's physics region."""
+    import numpy as np
+
+    candidates = np.flatnonzero(eligible & np.isfinite(positions).all(axis=1))
+    indices = (0, 0, 0)
+    if len(candidates) >= 3:
+        points = positions[candidates]
+        a = int(((points - points.mean(axis=0)) ** 2).sum(axis=1).argmin())
+        edges = points - points[a]
+        b = int((edges ** 2).sum(axis=1).argmax())
+        areas = (np.cross(edges[b], edges) ** 2).sum(axis=1)
+        c = int(areas.argmax())
+        if areas[c] > 1e-10:
+            indices = tuple(int(candidates[i]) for i in (a, b, c))
+    (Path(export_dir) / f"CustomPhysicsTrack_{idx}.buf").write_bytes(pack("<3I", *indices))
+
+
+ACTOR_MOTION_HLSL = """
+// The tracker writes current and previous orthonormal frames after validating the sample.
+float3 StabilizeActorDelta(float3 measured, float3 root, float time, float dt, uint boneCount)
+{
+    uint slot = boneCount * 8 + 2;
+    float4 sample = PhysState[slot];
+    if (sample.z < 0.5 || abs(time - sample.x) > 0.0001 ||
+            abs(sample.y - dt) > 0.002)
+        return measured;
+
+    float3 center = PhysState[slot + 1].xyz;
+    float3 offset = root - center;
+    float3 x = PhysState[slot + 2].xyz;
+    float3 y = PhysState[slot + 3].xyz;
+    float3 z = cross(x, y);
+    float3 oldX = PhysState[slot + 5].xyz;
+    float3 oldY = PhysState[slot + 6].xyz;
+    float3 previous = PhysState[slot + 4].xyz +
+        oldX * dot(offset, x) + oldY * dot(offset, y) + cross(oldX, oldY) * dot(offset, z);
+    float3 bodyDelta = root - previous;
+    float3 localDelta = measured - bodyDelta;
+    float3 smoothBody = (PhysState[slot + 7].xyz + cross(PhysState[slot + 8].xyz, offset)) * sample.y;
+    return length(bodyDelta) < 0.25 ? localDelta + lerp(bodyDelta, smoothBody, 0.25) : measured;
+}
+"""
+
+
+def actor_tracking_ini(game, idx):
+    return f"""cs-t56 = ref ResourcePhysicsTrack_{idx}
+{run_shader(game, "Track")}
+cs-t56 = null"""
+
+
+def write_morph_frames(export_dir, idx, names, world_frames, world_to_buffer):
+    from ..bone.frames import swing_frame
+    from mathutils import Vector
+    import numpy as np
+
+    payload = bytearray(pack("<4f", 31415.0, 0.0, 0.0, 0.0))
+    for name in names:
+        if name in world_frames:
+            points = [world_to_buffer @ Vector(p) for p in world_frames[name]]
+            payload.extend(pack("<8f", *swing_frame(np.asarray(points))))
+        else:
+            payload.extend(bytes(32))
+    (Path(export_dir) / f"CustomPhysicsMorphFrames_{idx}.buf").write_bytes(payload)
+
+
+def morph_frames_resource(idx):
+    return f"""[ResourcePhysicsMorphFrames_{idx}]
+type = StructuredBuffer
+stride = 16
+filename = CustomPhysics/CustomPhysicsMorphFrames_{idx}.buf
+
+"""
+
+
+MORPH_SWING_HLSL = """
+StructuredBuffer<float4> MorphFrames : register(t57);
+
+bool HasMorphFrames(uint count)
+{
+    uint rows, stride;
+    MorphFrames.GetDimensions(rows, stride);
+    return rows == count * 2 + 1 && MorphFrames[0].x == 31415.0;
+}
+
+void BlendMorphSwing(uint bone, float weight, float3 drive, inout float4 real, inout float4 dual)
+{
+    float4 frame = MorphFrames[1 + bone * 2];
+    float4 axis = MorphFrames[2 + bone * 2];
+    float3 offset = (drive - axis.xyz * dot(axis.xyz, drive)) / frame.w;
+    float slope = length(offset);
+    if (slope < 1e-10)
+        return;
+    float3 target = normalize(axis.xyz + offset * min(1.0, axis.w / slope));
+    float4 rotation = normalize(float4(cross(axis.xyz, target), 1.0 + dot(axis.xyz, target)));
+    real += weight * (rotation - float4(0, 0, 0, 1));
+    dual.xyz += weight * cross(frame.xyz, rotation.xyz);
+}
+
+float3 RotateMorphVector(float3 direction, float4 q)
+{
+    return direction + 2.0 * cross(q.xyz, cross(q.xyz, direction) + q.w * direction);
+}
+
+void ApplyMorphSwing(inout Vertex v, float4 real, float4 dual)
+{
+    float scale = rcp(length(real));
+    float4 q = real * scale;
+    float4 d = dual * scale;
+    d -= q * dot(q, d);
+    float3 translation = 2.0 * (q.w * d.xyz - d.w * q.xyz + cross(q.xyz, d.xyz));
+    v.position = RotateMorphVector(v.position, q) + translation;
+    v.normal = RotateMorphVector(v.normal, q);
+    v.tangent.xyz = RotateMorphVector(v.tangent.xyz, q);
+}
+"""

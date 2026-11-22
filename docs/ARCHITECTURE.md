@@ -31,7 +31,7 @@ flowchart TD
     subgraph P4["[4. 모드에 물리 주입] (source/injector/)"]
         D1["모드 폴더 경로 지정"] --> D2["Position.buf KD-Tree 3D 정합 (0.0 정점 포함)"]
         D2 --> D3["CustomPhysicsMap.buf 바이너리 베이크"]
-        D3 --> D4["2-Pass HLSL Compute Shader 생성 (ZZZ / HSR)"]
+        D3 --> D4["2-Pass HLSL Compute Shader 생성 (ZZMI / SRMI)"]
         D4 --> D5[".ini 원본 .ini.bak 자동 백업 및 구문 주입"]
     end
 

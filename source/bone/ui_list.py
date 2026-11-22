@@ -1,31 +1,14 @@
 import bpy
-
-
-BONE_TYPE_ICONS = {
-    'MORPH': 'HEART',
-    'HIP_MORPH': 'FORCE_HARMONIC',
-    'TAIL': 'BONE_DATA',
-    'HAIR': 'STRANDS',
-    'SKIRT': 'MESH_GRID',
-    'WING': 'OUTLINER_OB_ARMATURE',
-}
-
-BONE_TYPE_LABELS = {
-    'MORPH': '바스트',
-    'HIP_MORPH': '힙',
-    'TAIL': '꼬리',
-    'HAIR': '헤어',
-    'SKIRT': '스커트',
-    'WING': '날개',
-}
+from .types import get_bone_plugin
 
 
 class XXMI_UL_bone_items(bpy.types.UIList):
     """물리 본 슬롯 목록을 그리는 UIList입니다."""
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         btype = getattr(item, "bone_type", 'MORPH')
-        bicon = BONE_TYPE_ICONS.get(btype, 'BONE_DATA')
-        blabel = BONE_TYPE_LABELS.get(btype, '물리')
+        plugin = get_bone_plugin(btype)
+        bicon = plugin.icon
+        blabel = plugin.format_list_tag(item)
 
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             row = layout.row(align=True)

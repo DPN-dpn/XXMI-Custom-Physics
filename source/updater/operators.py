@@ -9,6 +9,11 @@ import tempfile
 
 GITHUB_REPO_URL = "https://github.com/DPN-dpn/XXMI-Custom-Physics"
 GITHUB_API_LATEST_URL = "https://api.github.com/repos/DPN-dpn/XXMI-Custom-Physics/releases/latest"
+ADDON_ASSET_NAME = "XXMI-Custom-Physics.zip"
+RUNTIME_ASSET_NAMES = {
+    game: f"XXMI-Custom-Physics-Runtime-{game}.zip"
+    for game in ("ZZMI", "SRMI", "GIMI")
+}
 
 
 def _redraw_ui_regions(context):
@@ -64,40 +69,22 @@ class XXMI_PHYS_OT_do_update(Operator):
             with urllib.request.urlopen(GITHUB_API_LATEST_URL, timeout=5) as response:
                 data = json.loads(response.read().decode())
                 assets = data.get("assets", [])
-                zip_url = ""
-                zip_name = ""
-                for asset in assets:
-                    name = asset.get("name", "")
-                    if name.endswith(".zip"):
-                        zip_name = name
-                        zip_url = asset.get("browser_download_url", "")
-                        break
+                zip_name = ADDON_ASSET_NAME
+                zip_url = next(
+                    (asset.get("browser_download_url") for asset in assets
+                     if asset.get("name") == zip_name),
+                    None,
+                )
                 if not zip_url:
                     self.report({"ERROR"}, "릴리스 zip 파일을 찾을 수 없습니다.")
                     return {"CANCELLED"}
 
             addon_name = os.path.splitext(zip_name)[0]
 
-            # 애드온 루트 폴더 찾기
-            current_dir = os.path.dirname(os.path.abspath(__file__))
-            addons_root = None
-            cur = current_dir
-            while True:
-                if os.path.basename(cur).lower() == "addons":
-                    addons_root = cur
-                    break
-                parent = os.path.dirname(cur)
-                if parent == cur:
-                    break
-                cur = parent
-
-            if addons_root:
-                addon_dir = os.path.join(addons_root, addon_name)
-            else:
-                # source/updater/operators.py 기준 상위 3단계가 애드온 루트
-                addon_dir = os.path.dirname(
-                    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                )
+            # 현재 실행 중인 애드온의 실제 루트 폴더(source/updater/operators.py 상위 3단계)를 정확히 지정
+            addon_dir = os.path.dirname(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            )
 
             temp_dir = tempfile.mkdtemp(prefix="xxmi_phys_update_")
             zip_path = os.path.join(temp_dir, zip_name or "update.zip")
@@ -113,20 +100,12 @@ class XXMI_PHYS_OT_do_update(Operator):
                 raise Exception("압축을 풀었으나 내부에 항목이 없습니다.")
 
             new_addon_src = None
-            if len(entries) == 1 and os.path.isdir(
-                os.path.join(extract_dir, entries[0])
-            ):
-                first_level = os.path.join(extract_dir, entries[0])
-                candidate = os.path.join(first_level, addon_name)
-                if os.path.isdir(candidate):
-                    new_addon_src = candidate
-                elif os.path.basename(first_level) == addon_name:
-                    new_addon_src = first_level
-
-            if not new_addon_src:
-                for root, dirs, _files in os.walk(extract_dir):
-                    if addon_name in dirs:
-                        new_addon_src = os.path.join(root, addon_name)
+            if os.path.isfile(os.path.join(extract_dir, "__init__.py")) and os.path.isdir(os.path.join(extract_dir, "source")):
+                new_addon_src = extract_dir
+            else:
+                for root, dirs, files in os.walk(extract_dir):
+                    if "__init__.py" in files and "source" in dirs:
+                        new_addon_src = root
                         break
 
             if not new_addon_src:
@@ -176,6 +155,22 @@ class XXMI_PHYS_OT_do_update(Operator):
             return {"CANCELLED"}
 
 
+class XXMI_PHYS_OT_download_runtime(Operator):
+    bl_idname = "xxmi_phys.download_runtime"
+    bl_label = "공용 물리 라이브러리 다운로드"
+    bl_description = "최신 GitHub 릴리스에서 선택한 게임의 라이브러리 ZIP을 다운로드합니다"
+
+    game: bpy.props.EnumProperty(
+        items=[(game, game, "") for game in RUNTIME_ASSET_NAMES],
+    )
+
+    def execute(self, context):
+        asset = RUNTIME_ASSET_NAMES[self.game]
+        return bpy.ops.wm.url_open(
+            url=f"{GITHUB_REPO_URL}/releases/latest/download/{asset}"
+        )
+
+
 class XXMI_PHYS_OT_open_github(Operator):
     bl_idname = "xxmi_phys.open_github"
     bl_label = "GitHub"
@@ -192,6 +187,7 @@ class XXMI_PHYS_OT_open_github(Operator):
 classes = (
     XXMI_PHYS_OT_check_update,
     XXMI_PHYS_OT_do_update,
+    XXMI_PHYS_OT_download_runtime,
     XXMI_PHYS_OT_open_github,
 )
 

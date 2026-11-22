@@ -4,20 +4,22 @@ import json
 import math
 import struct
 import bpy
+import numpy as np
 from mathutils import Vector, Matrix
 from mathutils.kdtree import KDTree
 from ..utils import ensure_object_visible
 from ..bone.rig import get_or_create_breast_rig
-from ..bone.weighting import rebake_mesh_weights_from_rig
+from ..core.weight_state import remember_weight_inputs
 from .buffer_io import _find_best_transform_for_object
 
 
-def _load_physics_from_mod(mod_folder, context, props):
+def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
     """
     모드 폴더(또는 CustomPhysics 서브폴더)의 XXMI_Physics_Config.json 또는 주입된 HLSL/INI/Map.buf를 읽어
     물리 시뮬레이션 파라미터, 가상 뼈대(XXMI_Breast_Rig), 가슴 및 강체(XXMI_Role_Rigid) 정점 그룹을 100% 복원합니다.
     """
-    physics_dir = os.path.join(mod_folder, "CustomPhysics")
+    gimi_target = props.target_game == 'GIMI'
+    physics_dir = os.path.join(mod_folder, "PhysicsData" if gimi_target else "CustomPhysics")
     if not os.path.isdir(physics_dir):
         physics_dir = mod_folder
 
@@ -38,8 +40,11 @@ def _load_physics_from_mod(mod_folder, context, props):
             props.inertia = float(cfg.get("inertia", props.inertia))
             props.idle_motion = float(cfg.get("idle_motion", props.idle_motion))
             props.falloff_power = float(cfg.get("falloff_power", props.falloff_power))
-            if cfg.get("target_game") in ('ZZZ', 'HSR'):
-                props.target_game = cfg["target_game"]
+            stored_game = cfg.get("target_game")
+            if isinstance(stored_game, str):
+                target_game = {'ZZZ': 'ZZMI', 'HSR': 'SRMI'}.get(stored_game, stored_game)
+                if target_game in ('ZZMI', 'SRMI', 'GIMI'):
+                    props.target_game = target_game
             props.debug_mode = bool(cfg.get("debug_mode", props.debug_mode))
             props.debug_toggle_key = str(cfg.get("debug_toggle_key", props.debug_toggle_key))
             bones_data = cfg.get("bones", {})
@@ -58,11 +63,12 @@ def _load_physics_from_mod(mod_folder, context, props):
                         bh = b_meta.get("head")
                         bt = b_meta.get("tail")
                         if bh and bt and len(bh) >= 2 and len(bt) >= 2 and (float(bt[1]) - float(bh[1])) > 0.005:
-                            raw_btype = "HIP_MORPH"
+                            from ..core import has_bone_plugin
+                            if has_bone_plugin("HIP_MORPH"):
+                                raw_btype = "HIP_MORPH"
                     it.bone_type = raw_btype
-                    it.chain_segments = int(bd.get("chain_segments", 4))
-                    it.gravity_factor = float(bd.get("gravity_factor", 1.0))
-                    it.stiffness = float(bd.get("stiffness", 0.5))
+                    from ..core import get_bone_plugin
+                    get_bone_plugin(raw_btype).deserialize_item(it, bd)
                     it.peak_weight = float(bd.get("peak_weight", getattr(props, "peak_weight", 0.40)))
                     it.falloff_power = float(bd.get("falloff_power", getattr(props, "falloff_power", 1.0)))
                     it.smooth_iterations = int(bd.get("smooth_iterations", 2))
@@ -83,9 +89,6 @@ def _load_physics_from_mod(mod_folder, context, props):
                                     obj = context.active_object
                             if obj and obj.type == 'MESH' and vis:
                                 vg = obj.vertex_groups.get(vg_name) or obj.vertex_groups.new(name=vg_name)
-                                valid_vis = [v for v in vis if v < len(obj.data.vertices)]
-                                if valid_vis:
-                                    vg.add(valid_vis, it.peak_weight, 'REPLACE')
                                 if not props.target_obj:
                                     props.target_obj = obj
 
@@ -205,6 +208,11 @@ def _load_physics_from_mod(mod_folder, context, props):
                     pairs.append((mp, pp, p_vc))
                     break
 
+    if gimi_target:
+        from .gimi_blender import saved_weight_pairs
+
+        pairs = saved_weight_pairs(mod_folder, ini_path, [slot.name for slot in props.bone_items if slot.name.strip()])
+
     # 2. 본 데이터가 JSON에 없는 경우 Map.buf와 Position.buf로부터 역추정
     if not bones_data and pairs:
         all_l_pts = []
@@ -281,12 +289,9 @@ def _load_physics_from_mod(mod_folder, context, props):
     restored_mesh_names = []
     if pairs:
         pair_caches = []
-        all_b0_verts = {}
-        all_b1_verts = {}
+        slots = [slot for slot in props.bone_items if slot.name.strip()]
+        recovered_by_slot = [{} for _ in slots]
         all_rigid_verts = {}
-
-        b0 = props.bone_items[0] if len(props.bone_items) > 0 else None
-        b1 = props.bone_items[1] if len(props.bone_items) > 1 else None
 
         for mp, pp, n in pairs:
             with open(mp, 'rb') as f:
@@ -346,80 +351,59 @@ def _load_physics_from_mod(mod_folder, context, props):
             if not best_pcache or best_score > 0.10:
                 continue
 
-            map_data = best_pcache["map_data"]
             kd = best_pcache["kd"]
-
-            vg_0_name = f"XXMI_{b0.name}" if b0 else "XXMI_Bone_0"
-            vg_1_name = f"XXMI_{b1.name}" if b1 else "XXMI_Bone_1"
-
-            vg_0 = obj.vertex_groups.get(vg_0_name) or obj.vertex_groups.new(name=vg_0_name)
-            vg_1 = obj.vertex_groups.get(vg_1_name) or obj.vertex_groups.new(name=vg_1_name)
-            vg_rigid = obj.vertex_groups.get("XXMI_Role_Rigid") or obj.vertex_groups.new(name="XXMI_Role_Rigid")
+            buf_positions = best_pcache["buf_positions"]
+            values = np.frombuffer(best_pcache["map_data"], dtype='<f4').reshape(best_pcache["n"], -1)
+            column_count = values.shape[1]
+            legacy_extra_column = column_count == 4 and len(slots) <= 2
+            rigid_column = 2 if legacy_extra_column else column_count - 1
+            bone_count = min(rigid_column, len(slots) or 2)
+            match = np.full(n_m, -1, dtype=np.intp)
+            for vi, vertex in enumerate(mesh.vertices):
+                point = best_mat @ vertex.co
+                if vi < len(buf_positions) and (point - buf_positions[vi]).length_squared < 2.5e-7:
+                    match[vi] = vi
+                else:
+                    _, index, distance = kd.find(point)
+                    if distance < 0.02:
+                        match[vi] = index
+            matched = np.flatnonzero(match >= 0)
+            if not matched.size:
+                continue
+            matched_values = values[match[matched]]
 
             non_zero_phys = 0
-            rigid_count = 0
-            b0_vis = []
-            b1_vis = []
-            rigid_vis = []
+            all_indices = list(range(n_m))
+            for bi in range(bone_count):
+                name = f"XXMI_{slots[bi].name}" if slots else f"XXMI_Bone_{bi}"
+                vg = obj.vertex_groups.get(name) or obj.vertex_groups.new(name=name)
+                vg.remove(all_indices)
+                column = matched_values[:, bi]
+                valid = np.isfinite(column) & (column > 0.0001)
+                vertices = matched[valid].tolist()
+                for vi, weight in zip(vertices, column[valid]):
+                    vg.add([vi], min(1.0, float(weight)), 'REPLACE')
+                non_zero_phys += len(vertices)
+                if slots and vertices:
+                    recovered_by_slot[bi][obj.name] = vertices
 
-            n_floats = max(2, len(map_data) // (best_pcache["n"] * 4))
-            stride_bytes = n_floats * 4
-            fmt_str = f'<{n_floats}f'
-            buf_positions = best_pcache["buf_positions"]
-            n_buf_p = best_pcache["n"]
-
-            all_v_indices = list(range(len(mesh.vertices)))
-            if all_v_indices:
-                vg_rigid.remove(all_v_indices)
-
-            for vi, v in enumerate(mesh.vertices):
-                p_buf = best_mat @ v.co
-                if vi < n_buf_p and (p_buf - buf_positions[vi]).length_squared < 2.5e-7:
-                    b_idx = vi
-                    dist = 0.0
-                else:
-                    _, b_idx, dist = kd.find(p_buf)
-                if dist < 0.02:
-                    vals = struct.unpack_from(fmt_str, map_data, b_idx * stride_bytes)
-                    w0 = vals[0]
-                    w1 = vals[1] if n_floats >= 3 else 0.0
-                    vrigid = vals[2] if n_floats == 3 else (vals[2] if n_floats == 4 else vals[-1])
-                    if w0 > 0.0001:
-                        vg_0.add([vi], w0, 'REPLACE')
-                        b0_vis.append(vi)
-                        non_zero_phys += 1
-                    if w1 > 0.0001:
-                        vg_1.add([vi], w1, 'REPLACE')
-                        b1_vis.append(vi)
-                        non_zero_phys += 1
-                    if not has_json_rigid and vrigid > 0.5:
-                        vg_rigid.add([vi], 1.0, 'REPLACE')
-                        rigid_vis.append(vi)
-                        rigid_count += 1
-
-            if has_json_rigid and obj.name in json_rigid_by_obj:
-                valid_r_vis = [v for v in sorted(json_rigid_by_obj[obj.name]) if 0 <= v < len(mesh.vertices)]
-                if valid_r_vis:
-                    vg_rigid.add(valid_r_vis, 1.0, 'REPLACE')
-                    rigid_vis = valid_r_vis
-                    rigid_count = len(valid_r_vis)
-
-            if b0 and b0_vis:
-                all_b0_verts[obj.name] = b0_vis
-            if b1 and b1_vis:
-                all_b1_verts[obj.name] = b1_vis
+            vg_rigid = obj.vertex_groups.get("XXMI_Role_Rigid") or obj.vertex_groups.new(name="XXMI_Role_Rigid")
+            vg_rigid.remove(all_indices)
+            rigid_vis = matched[matched_values[:, rigid_column] > 0.5].tolist()
+            if has_json_rigid:
+                rigid_vis.extend(sorted(v for v in json_rigid_by_obj.get(obj.name, ())
+                                        if 0 <= v < n_m and match[v] < 0))
             if rigid_vis:
+                vg_rigid.add(rigid_vis, 1.0, 'REPLACE')
                 all_rigid_verts[obj.name] = rigid_vis
 
-            if non_zero_phys > 0 or rigid_count > 0:
-                restored_mesh_names.append(f"{obj.name} (물리본: {non_zero_phys}개, 강체: {rigid_count}개)")
+            if non_zero_phys or rigid_vis:
+                restored_mesh_names.append(f"{obj.name} (물리본: {non_zero_phys}개, 강체: {len(rigid_vis)}개)")
 
-        if b0 and all_b0_verts and (not b0.data_json or b0.data_json == "{}"):
-            from ..bone.data import set_bone_data
-            set_bone_data(b0, all_b0_verts)
-        if b1 and all_b1_verts and (not b1.data_json or b1.data_json == "{}"):
-            from ..bone.data import set_bone_data
-            set_bone_data(b1, all_b1_verts)
+        from ..bone.data import get_bone_data, set_bone_data
+        for slot, recovered in zip(slots, recovered_by_slot):
+            if recovered and not get_bone_data(slot):
+                set_bone_data(slot, recovered)
         if all_rigid_verts and len(props.rigid_items) == 0:
             from ..rigid.data import set_rigid_data
             r_item = props.rigid_items.add()
@@ -478,12 +462,14 @@ def _load_physics_from_mod(mod_folder, context, props):
             if recovered_rigid:
                 set_rigid_data(rit, recovered_rigid)
 
-    # 5. 복원 완료 후 본 위치 기반 가중치 재계산 동기화
-    if restored_rig and rig:
-        rebake_mesh_weights_from_rig(context, rig, props)
+    if restored_mesh_names:
+        remember_weight_inputs(context, props)
+    elif "xxmi_weight_input_signature" in context.scene:
+        del context.scene["xxmi_weight_input_signature"]
 
-    rig_str = " (물리 본 및 가슴/강체 그룹 복원 완료)" if restored_rig else ""
-    mesh_str = f" [복원 메쉬: {', '.join(restored_mesh_names)}]" if restored_mesh_names else ""
+    rig_str = " (물리 리그 복원)" if restored_rig else ""
+    mesh_str = (f" [저장 웨이트 복원: {', '.join(restored_mesh_names)}]" if restored_mesh_names
+                else " [저장 웨이트를 읽지 못했습니다. 블렌딩을 실행해주세요.]")
     summary = f"물리 설정 불러오기 완료{rig_str}{mesh_str} (강도: {props.strength:.2f}, 속도: {props.speed:.2f}, 탄성: {props.damping:.2f}, 관성: {props.inertia:.2f}, 숨쉬기: {props.idle_motion:.2f})"
     return True, summary
 

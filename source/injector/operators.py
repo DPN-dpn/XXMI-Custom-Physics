@@ -6,7 +6,7 @@ import os
 import math
 from mathutils import Vector, Matrix
 from mathutils.kdtree import KDTree
-from ..utils import ensure_object_visible, ensure_all_objects_in_object_mode, read_vertex_group_arrays
+from ..utils import RIG_DEFAULT_NAME, ensure_object_visible, ensure_all_objects_in_object_mode, read_vertex_group_arrays
 from ..simulation.engine import stop_physics_preview
 
 from .ini_parser import (
@@ -14,27 +14,35 @@ from .ini_parser import (
     _find_position_buffers,
     backup_ini_file,
 )
+from .shared_runtime import export_actor_anchors, write_morph_frames
+from ..bone.frames import morph_rest_frames
+from ..bone.regions import (
+    COINCIDENT_POSITION_TOLERANCE,
+    REGISTERED_POSITION_TOLERANCE,
+    PhysicsRegions,
+)
 from .buffer_io import (
     _read_buf_positions_np,
     _read_buf_positions_and_normals_np,
     _read_buf_positions,
     _find_best_transform_for_object,
     _export_physics_state_buf,
+    _extract_body_colliders,
     _export_physics_config_json,
 )
 from .loader import (
     _load_physics_from_mod,
 )
 
-from .zzz import (
-    export_physics_motion_hlsl_zzz,
-    export_vertex_physics_hlsl_zzz,
-    inject_physics_zzz,
+from .zzmi import (
+    export_physics_motion_config_zzmi,
+    export_vertex_physics_config_zzmi,
+    inject_physics_zzmi,
 )
 
-from .hsr import (
-    export_vertex_physics_hlsl_hsr,
-    inject_physics_hsr,
+from .srmi import (
+    export_vertex_physics_config_srmi,
+    inject_physics_srmi,
 )
 
 
@@ -53,29 +61,42 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
     def execute(self, context):
         props = context.scene.xxmi_custom_physics_props
         target_mod_input = props.target_mod_dir.strip()
-        target_game = getattr(props, "target_game", "ZZZ")
+        target_game = getattr(props, "target_game", "ZZMI")
 
         if props.is_preview_running:
             stop_physics_preview(context)
 
         ensure_all_objects_in_object_mode(context)
+        context.view_layer.update()
+        from ..core.weight_state import require_current_weights
+        try:
+            require_current_weights(context, props)
+        except ValueError as error:
+            self.report({'ERROR'}, str(error))
+            return {'CANCELLED'}
+
+        if target_game == 'GIMI' and target_mod_input:
+            from .gimi_blender import export_physics
+
+            try:
+                ini_count, profile_count = export_physics(context, props, target_mod_input)
+            except (OSError, ValueError) as error:
+                self.report({'ERROR'}, str(error))
+                return {'CANCELLED'}
+            self.report({'INFO'}, f"GIMI 내보내기 완료: INI {ini_count}개, 물리 프로필 {profile_count}개")
+            return {'FINISHED'}
 
         if not target_mod_input or not os.path.exists(target_mod_input):
             self.report({'ERROR'}, "모드 폴더 경로를 먼저 지정해주세요.")
             return {'CANCELLED'}
-
-        # 물리 리그(XXMI_Physics_Rig)가 존재하면 주입 전 웨이트를 본 위치 기준으로 강제 재베이크 동기화
-        rig = getattr(props, "anchor_obj", None) or bpy.data.objects.get("XXMI_Physics_Rig") or bpy.data.objects.get("XXMI_Breast_Rig")
-        if rig and rig.type == 'ARMATURE':
-            from ..bone.weighting import rebake_mesh_weights_from_rig
-            rebake_mesh_weights_from_rig(context, rig, props)
 
         # 1. 물리 가중치를 가진 모든 메쉬 오브젝트 수집 및 가중치 캐시 구축
         active_bones = [it.name for it in getattr(props, "bone_items", []) if it.name.strip()]
         num_bones = max(1, len(active_bones))
 
         from ..bone.rig import get_rig_bone_info
-        bone_info = get_rig_bone_info(rig) if rig else {}
+        rig = props.anchor_obj or bpy.data.objects.get(RIG_DEFAULT_NAME) or bpy.data.objects.get("XXMI_Breast_Rig")
+        bone_info = get_rig_bone_info(rig) if rig and rig.type == 'ARMATURE' else {}
 
         bone_heads_world = []
         bone_tails_world = []
@@ -105,6 +126,10 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
             self.report({'ERROR'}, "등록된 물리 본 정점이 없습니다. 먼저 1패널에서 정점을 할당해주세요.")
             return {'CANCELLED'}
 
+        regions = PhysicsRegions(props, active_bones)
+        strict_match = bool(regions.restricted_columns or regions.rigid_by_object)
+        direct_tolerance = REGISTERED_POSITION_TOLERANCE if strict_match else 0.0005
+        seam_tolerance = COINCIDENT_POSITION_TOLERANCE if strict_match else 0.00004
         mesh_caches = []
         all_world_pts = []
         all_bone_weights = [[] for _ in range(num_bones)]
@@ -139,8 +164,10 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
             arrs = read_vertex_group_arrays(obj, group_map)
             zeros = np.zeros(n_verts, dtype=np.float32)
 
-            w_bones_list = [arrs.get(f"bone_{bi}", zeros) for bi in range(num_bones)]
-            is_rigid = (arrs.get("rigid", zeros) > 0.5).astype(np.float32)
+            w_bones_list, is_rigid = regions.mask(
+                obj, [arrs.get(f"bone_{bi}", zeros) for bi in range(num_bones)], arrs.get("rigid", zeros),
+            )
+            is_rigid = is_rigid.astype(np.float32)
 
             co = np.empty(n_verts * 3, dtype=np.float32)
             obj.data.vertices.foreach_get("co", co)
@@ -184,6 +211,9 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
         unified_world_pts = np.vstack(all_world_pts)
         unified_bone_weights = [np.concatenate(all_bone_weights[bi]) for bi in range(num_bones)]
         unified_rigid_weights = np.concatenate(all_rigid_weights)
+        if not any(np.any(weights > 1e-5) for weights in unified_bone_weights):
+            self.report({'ERROR'}, "먼저 물리 웨이트를 계산하거나 직접 할당해주세요.")
+            return {'CANCELLED'}
 
         # 블렌더 월드 정점 기반 통합 KD-Tree 구축
         kd_unified = KDTree(len(unified_world_pts))
@@ -215,6 +245,12 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
         total_injected_buffers = 0
         total_modified_inis = 0
 
+        try:
+            world_morph_frames = morph_rest_frames(props, active_bones)
+        except ValueError as error:
+            self.report({'ERROR'}, str(error))
+            return {'CANCELLED'}
+
         for ini_path in ini_files:
             mod_folder = os.path.dirname(ini_path)
 
@@ -222,17 +258,17 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
             if not pos_buffers:
                 continue
 
-            # INI 구문 기반 SRMI(HSR) / ZZMI 자동 감지 보정
+            # INI 구문 기반 SRMI / ZZMI 자동 감지 보정
             effective_game = target_game
             try:
                 with open(ini_path, 'r', encoding='utf-8', errors='ignore') as f_chk:
                     ini_raw_low = f_chk.read().lower()
                 if "\\srmi\\" in ini_raw_low:
-                    effective_game = 'HSR'
-                    props.target_game = 'HSR'
+                    effective_game = 'SRMI'
+                    props.target_game = 'SRMI'
                 elif "\\zzmi\\" in ini_raw_low:
-                    effective_game = 'ZZZ'
-                    props.target_game = 'ZZZ'
+                    effective_game = 'ZZMI'
+                    props.target_game = 'ZZMI'
             except Exception:
                 pass
 
@@ -246,7 +282,24 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
             # 5. 파라미터 및 본 메타데이터 JSON 내보내기
             _export_physics_config_json(custom_physics_dir, props, context)
 
+            from .ini_parser import _parse_ini_sections, _clean_injected_lines
+            try:
+                with open(ini_path, 'r', encoding='utf-8', errors='ignore') as f_ini:
+                    c_lines, _ = _clean_injected_lines(f_ini.readlines())
+                    ini_sections = _parse_ini_sections(c_lines)
+            except Exception:
+                ini_sections = {}
+
+            res_to_filename = {}
+            for s_name, s_lines in ini_sections.items():
+                if s_name.lower().startswith('resource') and not s_name.lower().startswith('resourcecustomphysics'):
+                    for l in s_lines:
+                        parts = l.split('=', 1)
+                        if len(parts) == 2 and parts[0].strip().lower() == 'filename':
+                            res_to_filename[s_name.lower()] = parts[1].strip()
+
             matched_in_ini = []
+            custom_blend_map = {}
 
             for item in pos_buffers:
                 if len(item) == 7:
@@ -305,6 +358,7 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                 best_is_rigid = best_cache.get("is_rigid")
                 n_best = len(best_world) if best_world is not None else 0
                 direct_match_count = 0
+                interpolated = np.zeros(n_buf, dtype=bool)
 
                 for vi in range(n_buf):
                     # 1:1 정점 인덱스 매칭이 성립하는 경우(거리 0.5mm 이내), KD-Tree 동일 좌표 모호성 없이 원본 정점 가중치 직접 복사
@@ -312,7 +366,7 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                         dx = float(buf_in_world[vi, 0] - best_world[vi, 0])
                         dy = float(buf_in_world[vi, 1] - best_world[vi, 1])
                         dz = float(buf_in_world[vi, 2] - best_world[vi, 2])
-                        if (dx * dx + dy * dy + dz * dz) < 2.5e-7:
+                        if (dx * dx + dy * dy + dz * dz) <= direct_tolerance ** 2:
                             for bi in range(num_bones):
                                 w_out_list[bi][vi] = best_w_bones[bi][vi]
                             rig_out[vi] = best_is_rigid[vi]
@@ -332,6 +386,7 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                             else:
                                 hits = kd_unified.find_range(pt, 0.005)
                                 if hits:
+                                    interpolated[vi] = True
                                     inv_d_sum = sum(1.0 / max(h[2], 1e-5) for h in hits)
                                     for bi in range(num_bones):
                                         w_out_list[bi][vi] = sum(unified_bone_weights[bi][h[1]] * (1.0 / max(h[2], 1e-5)) for h in hits) / inv_d_sum
@@ -341,9 +396,15 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                                         w_out_list[bi][vi] = unified_bone_weights[bi][near_idx]
                                     rig_out[vi] = unified_rigid_weights[near_idx]
 
-                # 1. 인접 본 영향이 겹치는 부위 가중치 정규화 (비강체 정점만 대상, 강체는 비례성 보존)
+                        if strict_match and near_d > REGISTERED_POSITION_TOLERANCE:
+                            for bi in regions.restricted_columns:
+                                w_out_list[bi][vi] = 0.0
+                            if regions.rigid_by_object:
+                                rig_out[vi] = 0.0
+
+                # Normalize overlap introduced by interpolation. Keep authored direct weights.
                 sum_w = sum(w_out_list)
-                overlap_mask = (sum_w > global_peak_weight) & (rig_out < 0.5)
+                overlap_mask = interpolated & (sum_w > global_peak_weight) & (rig_out < 0.5)
                 if np.any(overlap_mask):
                     scale = global_peak_weight / np.maximum(1e-5, sum_w[overlap_mask])
                     for bi in range(num_bones):
@@ -390,7 +451,18 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                             adj_buf[t1].append(t0); adj_buf[t1].append(t2)
                             adj_buf[t2].append(t0); adj_buf[t2].append(t1)
 
-                        for w_arr in w_out_list:
+                        from ..core import get_bone_plugin
+                        for bi_t, w_arr in enumerate(w_out_list):
+                            if bi_t in regions.restricted_columns:
+                                continue
+                            btype_t = getattr(props.bone_items[bi_t], "bone_type", "MORPH") if bi_t < len(props.bone_items) else "MORPH"
+                            max_edge_diff = get_bone_plugin(btype_t).ib_taper_max_diff
+                            # 고립된 단일 정점 가시(Spike) 선행 제거
+                            active_b = np.nonzero((w_arr > 0.01) & (rig_out < 0.5))[0]
+                            for vi in active_b:
+                                nbrs = adj_buf[vi]
+                                if nbrs and max(w_arr[nb] for nb in nbrs) < 0.002:
+                                    w_arr[vi] = 0.0
                             for _ in range(3):
                                 active_b = np.nonzero((w_arr > 0.01) & (rig_out < 0.5))[0]
                                 for vi in active_b:
@@ -399,8 +471,8 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                                         continue
                                     min_nb = min(w_arr[nb] for nb in nbrs)
                                     diff = w_arr[vi] - min_nb
-                                    if diff > 0.12:
-                                        w_arr[vi] -= (diff - 0.12) * 0.40
+                                    if diff > max_edge_diff:
+                                        w_arr[vi] -= (diff - max_edge_diff) * 0.40
 
                 # 3. [절대 최종 단계]: Position.buf 내 모든 동일 위치(UV 심/하드 엣지 분리점) 100% 완전 동기화
                 # 3DMigoto 버퍼 상의 분리 정점(Coincident Vertices) 가중치 불일치로 인한 구멍 및 찢어짐 원천 차단
@@ -429,7 +501,7 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                 active_buf_idx = np.nonzero(active_any_buf)[0]
 
                 for vi in active_buf_idx:
-                    hits = kd_co.find_range(Vector(buf_np[vi]), 0.0002)
+                    hits = kd_co.find_range(Vector(buf_np[vi]), seam_tolerance)
                     for _, hit_k, _ in hits:
                         union_p(vi, hit_k)
 
@@ -467,9 +539,61 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                         f.write(map_bytes)
 
                     # 슬롯별(본 0 ~ 본 N-1) 독립 신체 앵커 정점 탐색 (가중치 0.0인 순수 비물리 정점만 허용하여 자기 피드백 차단)
+                    # 또한 .ini에서 주석 처리된(;drawindexed) 비활성 서브메쉬 정점이 앵커로 선택되지 않도록 활성 IB 정점 우선 필터링
                     non_phys_mask = (sum(w_out_list) < 0.0001) & (rig_out < 0.5)
                     if not np.any(non_phys_mask):
                         non_phys_mask = (sum(w_out_list) < 0.01)
+
+                    active_ib_mask = np.zeros(n_buf, dtype=bool)
+                    try:
+                        with open(ini_path, 'r', encoding='utf-8', errors='ignore') as f_ini_chk:
+                            ini_sec_map = {}
+                            cur_s = None
+                            for ln in f_ini_chk:
+                                ls = ln.strip()
+                                if ls.startswith('[') and ls.endswith(']'):
+                                    cur_s = ls[1:-1].strip()
+                                    ini_sec_map[cur_s] = []
+                                elif cur_s:
+                                    ini_sec_map[cur_s].append(ls)
+                        res_ib_map = {}
+                        for s_nm, s_lns in ini_sec_map.items():
+                            if s_nm.lower().startswith('resource'):
+                                for sl in s_lns:
+                                    if '=' in sl and sl.split('=', 1)[0].strip().lower() == 'filename':
+                                        fn = sl.split('=', 1)[1].strip()
+                                        if fn.lower().endswith('.ib'):
+                                            res_ib_map[s_nm.lower()] = os.path.join(mod_folder, fn)
+                        draw_s_lns = ini_sec_map.get(draw_sec, [])
+                        cur_ib_file = None
+                        for sl in draw_s_lns:
+                            if not sl or sl.startswith(';'):
+                                continue
+                            s_low = sl.lower()
+                            if s_low.startswith('ib ') or s_low.startswith('ib='):
+                                r_ib = sl.split('=', 1)[1].strip().lower()
+                                for pfx in ('ref ', 'copy '):
+                                    if r_ib.startswith(pfx):
+                                        r_ib = r_ib[len(pfx):].strip()
+                                cur_ib_file = res_ib_map.get(r_ib)
+                            elif s_low.startswith('drawindexed') and cur_ib_file and os.path.exists(cur_ib_file):
+                                rhs_d = sl.split('=', 1)[1].strip() if '=' in sl else ''
+                                d_parts = [p.strip() for p in rhs_d.split(',')]
+                                if len(d_parts) >= 2 and d_parts[0].isdigit() and d_parts[1].isdigit():
+                                    idx_cnt = int(d_parts[0])
+                                    idx_off = int(d_parts[1])
+                                    ib_arr = np.fromfile(cur_ib_file, dtype=np.uint32)
+                                    if len(ib_arr) == 0 or ib_arr.max() >= n_buf:
+                                        ib_arr = np.fromfile(cur_ib_file, dtype=np.uint16)
+                                    sub_ib = ib_arr[idx_off:idx_off + idx_cnt]
+                                    valid_ib = sub_ib[sub_ib < n_buf]
+                                    if len(valid_ib) > 0:
+                                        active_ib_mask[valid_ib] = True
+                    except Exception:
+                        pass
+
+                    if np.any(non_phys_mask & active_ib_mask):
+                        non_phys_mask = non_phys_mask & active_ib_mask
 
                     char_z_min = min(float(unified_world_pts[:, 2].min()), float(buf_in_world[:, 2].min()))
                     char_z_max = max(float(unified_world_pts[:, 2].max()), float(buf_in_world[:, 2].max()))
@@ -493,24 +617,20 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                         else:
                             c_w = buf_in_world.mean(axis=0)
 
-                        btype_str = getattr(props.bone_items[bi], "bone_type", "MORPH") if bi < len(props.bone_items) else "MORPH"
-                        is_back_bone = (b_head_w is not None and b_tail_w is not None and (b_tail_w.y - b_head_w.y) > 0.005)
-                        z_rel = (float(c_w[2]) - char_z_min) / char_height
-                        is_pelvis_hip_bone = (btype_str == 'HIP_MORPH') or (is_back_bone and z_rel < 0.75) or (0.35 <= z_rel <= 0.66)
-                        btype_id = 1 if is_pelvis_hip_bone else 0
-                        sign_x = 1.0 if float(c_w[0]) >= 0.0 else -1.0
+                        from ..core import get_bone_plugin
+                        from ..bone.data import get_bone_params
 
-                        if is_pelvis_hip_bone:
-                            # 골반(Pelvis) 중심은 LiveMesh(vb0) 로컬 좌표계의 원점이므로 이동량이 0에 수렴함.
-                            # 따라서 동일 측면 상단 허벅지(root_idx, 보행/점프/대시 연동)와 상체 옆구리(aux_idx, 대기/회전 연동) 듀얼 앵커를 추적함.
-                            lat_x = sign_x * max(0.10, abs(float(c_w[0]))) if abs(float(c_w[0])) > 0.01 else 0.0
-                            target_root_w = np.array([lat_x, float(c_w[1]) * 0.4, float(c_w[2]) - 0.15], dtype=np.float64)
-                            target_aux_w = np.array([lat_x, float(c_w[1]) * 0.4, float(c_w[2]) + 0.28], dtype=np.float64)
-                        else:
-                            # 상체/가슴 등 일반 모핑 본: 요(Yaw)/롤(Roll) 회전 모멘트 확보를 위해 외측 흉곽 정점 추적
-                            lat_x = sign_x * max(0.08, abs(float(c_w[0]))) if abs(float(c_w[0])) > 0.015 else float(c_w[0])
-                            target_root_w = np.array([lat_x, float(c_w[1]), float(c_w[2])], dtype=np.float64)
-                            target_aux_w = np.array([lat_x, float(c_w[1]), float(c_w[2]) - 0.08], dtype=np.float64)
+                        btype_str = getattr(props.bone_items[bi], "bone_type", "MORPH") if bi < len(props.bone_items) else "MORPH"
+                        bn_cur = active_bones[bi] if bi < len(active_bones) else f"Bone_{bi}"
+                        b_params = get_bone_params(props, bn_cur)
+                        sign_x = 1.0 if float(c_w[0]) >= 0.0 else -1.0
+                        is_back_bone = (b_head_w is not None and b_tail_w is not None and (b_tail_w.y - b_head_w.y) > 0.005)
+
+                        plugin = get_bone_plugin(btype_str)
+                        target_root_w, target_aux_w, anchor_btype = plugin.resolve_anchor_targets(
+                            c_w, sign_x, bi, char_z_min, char_height, is_back_bone=is_back_bone
+                        )
+                        btype_id = plugin.resolve_shader_type_id(b_params, is_pelvis_fallback=(anchor_btype == 1))
 
                         dists_root = np.linalg.norm(buf_in_world - target_root_w, axis=1)
                         dists_root[~non_phys_mask] = np.inf
@@ -524,18 +644,138 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                         else:
                             aux_idx = root_idx
 
-                        root_indices.append((root_idx, aux_idx, btype_id))
+                        root_indices.append((root_idx, aux_idx, btype_id, sign_x))
 
-                    # 런타임 물리 상태 버퍼 초기화 (.buf, num_bones * 3 * 16 바이트)
-                    _export_physics_state_buf(custom_physics_dir, idx, num_bones)
+                    # 두부 추적(고개 각속도)을 요구하는 본 플러그인이 있는 경우 추적 정점(Left/Right + Forehead) 도출
+                    track_mask = [
+                        getattr(get_bone_plugin(get_bone_params(props, bn).get("bone_type", "MORPH")), "requires_head_tracking", False)
+                        for bn in active_bones
+                    ]
+                    needs_head_tracking = any(track_mask)
+                    head_track_info = None
+                    rest_roots = [buf_np[r[0]][:3].tolist() for r in root_indices]
+                    rest_tips = []
+                    for bi_t, r_tup in enumerate(root_indices):
+                        r0_pos = buf_np[r_tup[0]][:3]
+                        bw_t = w_out_list[bi_t] if bi_t < len(w_out_list) else np.zeros(len(buf_np))
+                        bw_max = float(bw_t.max()) if len(bw_t) > 0 else 0.0
+                        if bw_max > 0.05:
+                            tip_mask = bw_t >= bw_max * 0.85
+                            tip_pos = buf_np[tip_mask, :3].mean(axis=0).tolist()
+                        else:
+                            tip_pos = [float(r0_pos[0]), float(r0_pos[1]), float(r0_pos[2] - 0.8)]
+                        rest_tips.append(tip_pos)
 
-                    # 게임별 분기 쉐이더 내보내기 (ZZZ vs HSR)
+                    if needs_head_tracking and len(buf_np) > 0:
+                        track_r_indices = [r[0] for bi_h, r in enumerate(root_indices) if bi_h < len(track_mask) and track_mask[bi_h]]
+                        left_cands = [r[0] for bi_h, r in enumerate(root_indices) if bi_h < len(track_mask) and track_mask[bi_h] and buf_in_world[r[0]][0] >= -0.01]
+                        right_cands = [r[0] for bi_h, r in enumerate(root_indices) if bi_h < len(track_mask) and track_mask[bi_h] and buf_in_world[r[0]][0] < 0.01]
+                        idx_L = left_cands[0] if left_cands else track_r_indices[0]
+                        idx_R = right_cands[0] if right_cands else track_r_indices[-1]
+
+                        rL_pos = buf_np[idx_L]
+                        rR_pos = buf_np[idx_R]
+                        z_min = min(rL_pos[2], rR_pos[2]) - 0.20
+                        forehead_cands = np.where((np.abs(buf_np[:, 0]) < 0.035) & (buf_np[:, 2] > z_min))[0]
+                        if len(forehead_cands) > 0:
+                            idx_F = int(forehead_cands[buf_np[forehead_cands, 1].argmin()])
+                        else:
+                            idx_F = int(idx_L)
+
+                        head_track_info = {
+                            "has_head_tracking": True,
+                            "head_track_l": int(idx_L),
+                            "head_track_r": int(idx_R),
+                            "head_track_f": int(idx_F),
+                            "head_rest_l": buf_np[idx_L][:3].tolist(),
+                            "head_rest_r": buf_np[idx_R][:3].tolist(),
+                            "head_rest_f": buf_np[idx_F][:3].tolist(),
+                        }
+
+                    # 바닐라 헤어 차동 센서 (두부 고정 이동/스쿠터에서도 바닐라 앞머리/뒷머리/옆머리 움직임 감지)
+                    vanilla_sensors = None
+                    if np.any(non_phys_mask) and len(buf_np) > 0:
+                        non_phys_indices = np.where(non_phys_mask)[0]
+                        coords = buf_np[non_phys_mask]
+
+                        z_max = float(coords[:, 2].max())
+                        head_box = (coords[:, 2] > z_max - 0.12) & (np.abs(coords[:, 0]) < 0.04) & (coords[:, 1] < 0.05) & (coords[:, 1] > -0.05)
+                        if head_box.any():
+                            sub = np.where(head_box)[0]
+                            best_h = sub[np.linalg.norm(coords[sub, :2], axis=1).argmin()]
+                        else:
+                            best_h = coords[:, 2].argmax()
+                        s_head_idx = int(non_phys_indices[best_h])
+
+                        z_head_min = z_max - 0.40
+                        head_z = coords[:, 2] > z_head_min
+                        if not np.any(head_z):
+                            head_z = np.ones(len(coords), dtype=bool)
+                        head_sub = np.where(head_z)[0]
+
+                        best_f = head_sub[coords[head_sub, 1].argmin()]
+                        s_front_idx = int(non_phys_indices[best_f])
+
+                        best_b = head_sub[coords[head_sub, 1].argmax()]
+                        s_back_idx = int(non_phys_indices[best_b])
+
+                        best_l = head_sub[coords[head_sub, 0].argmin()]
+                        s_left_idx = int(non_phys_indices[best_l])
+
+                        best_r = head_sub[coords[head_sub, 0].argmax()]
+                        s_right_idx = int(non_phys_indices[best_r])
+
+                        vanilla_sensors = {
+                            "head_idx": s_head_idx,
+                            "front_idx": s_front_idx,
+                            "back_idx": s_back_idx,
+                            "left_idx": s_left_idx,
+                            "right_idx": s_right_idx,
+                            "head_rest": buf_np[s_head_idx][:3].tolist(),
+                            "front_rest": buf_np[s_front_idx][:3].tolist(),
+                            "back_rest": buf_np[s_back_idx][:3].tolist(),
+                            "left_rest": buf_np[s_left_idx][:3].tolist(),
+                            "right_rest": buf_np[s_right_idx][:3].tolist(),
+                        }
+
+                    # 런타임 물리 상태 버퍼 초기화
+                    _export_physics_state_buf(custom_physics_dir, idx, num_bones, track_object_frame=(effective_game == "ZZMI"))
+                    eligible_anchors = non_phys_mask & (sum(w_out_list) < 1e-4) & (rig_out < 0.5)
+                    export_actor_anchors(custom_physics_dir, idx, buf_np[:, :3], eligible_anchors)
+                    if world_morph_frames:
+                        write_morph_frames(custom_physics_dir, idx, active_bones, world_morph_frames, world_to_buf_mat)
+
+                    # 공용 런타임이 읽을 게임별 물리 설정을 저장합니다.
                     bone_types_list = [r[2] for r in root_indices]
-                    if effective_game == 'HSR':
-                        export_vertex_physics_hlsl_hsr(custom_physics_dir, idx, n_buf, props, global_peak_weight, root_indices)
+                    if effective_game == 'SRMI':
+                        export_vertex_physics_config_srmi(custom_physics_dir, idx, n_buf, props, global_peak_weight, root_indices, rest_roots=rest_roots, rest_tips=rest_tips)
                     else:
-                        export_physics_motion_hlsl_zzz(custom_physics_dir, idx, root_indices, props)
-                        export_vertex_physics_hlsl_zzz(custom_physics_dir, idx, n_buf, props, global_peak_weight, bone_types=bone_types_list)
+                        export_physics_motion_config_zzmi(custom_physics_dir, idx, root_indices, props, head_track_info=head_track_info, rest_roots=rest_roots, rest_tips=rest_tips, vanilla_sensors=vanilla_sensors)
+                        export_vertex_physics_config_zzmi(custom_physics_dir, idx, n_buf, props, global_peak_weight, bone_types=bone_types_list, rest_roots=rest_roots)
+
+                    # 본 플러그인이 커스텀 Blend 버퍼(vb2) 재매핑을 요구하는 경우 플러그인에 위임
+                    remap_plugins = [
+                        get_bone_plugin(get_bone_params(props, bn).get("bone_type", "MORPH"))
+                        for bn in active_bones
+                    ]
+                    remap_plugins = [p for p in remap_plugins if getattr(p, "requires_custom_blend_remapping", False)]
+                    if remap_plugins and effective_game == 'ZZMI':
+                        for l in ini_sections.get(blend_sec, []):
+                            parts = l.split('=', 1)
+                            if len(parts) == 2 and parts[0].strip().lower() == 'vb2':
+                                orig_vb2_res = parts[1].strip().replace("ref ", "").replace("copy ", "").strip()
+                                orig_blend_fname = res_to_filename.get(orig_vb2_res.lower())
+                                if orig_blend_fname:
+                                    orig_blend_path = os.path.join(mod_folder, orig_blend_fname)
+                                    if os.path.exists(orig_blend_path):
+                                        out_blend_fname = f"CustomPhysicsBlend_{idx}.buf"
+                                        out_blend_path = os.path.join(custom_physics_dir, out_blend_fname)
+                                        remap_count = remap_plugins[0].build_custom_blend_buffer(orig_blend_path, out_blend_path)
+                                        if remap_count > 0:
+                                            c_res_name = f"ResourceCustomPhysicsBlend_{idx}"
+                                            c_rel_path = f"CustomPhysics\\{out_blend_fname}"
+                                            custom_blend_map[orig_vb2_res.lower()] = (c_res_name, c_rel_path)
+                                break
 
                     total_injected_buffers += 1
 
@@ -552,10 +792,10 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                     master_entry = matched_in_ini[0]
                     master_idx = master_entry[0]
 
-                if effective_game == 'HSR':
-                    inject_physics_hsr(ini_path, matched_in_ini, props, master_idx, num_bones)
+                if effective_game == 'SRMI':
+                    inject_physics_srmi(ini_path, matched_in_ini, props, master_idx, num_bones, has_morph_frames=bool(world_morph_frames))
                 else:
-                    inject_physics_zzz(ini_path, matched_in_ini, props, master_idx, num_bones)
+                    inject_physics_zzmi(ini_path, matched_in_ini, props, master_idx, num_bones, custom_blend_map=custom_blend_map, has_morph_frames=bool(world_morph_frames))
                 total_modified_inis += 1
 
         if total_injected_buffers == 0:
@@ -585,6 +825,17 @@ class XXMI_OT_rollback_custom_physics(bpy.types.Operator):
 
         if props.is_preview_running:
             stop_physics_preview(context)
+
+        if props.target_game == 'GIMI' and target_mod_input:
+            from .gimi_blender import rollback_physics
+
+            try:
+                ini_count = rollback_physics(target_mod_input)
+            except (OSError, ValueError) as error:
+                self.report({'ERROR'}, str(error))
+                return {'CANCELLED'}
+            self.report({'INFO'}, f"GIMI INI {ini_count}개 복원")
+            return {'FINISHED'}
 
         if not target_mod_input or not os.path.exists(target_mod_input):
             self.report({'ERROR'}, "모드 폴더 경로를 먼저 지정해주세요.")
@@ -653,7 +904,7 @@ class XXMI_OT_load_physics_from_mod(bpy.types.Operator):
     @classmethod
     def poll(cls, context):
         props = getattr(context.scene, "xxmi_custom_physics_props", None)
-        return bool(props and getattr(props, "target_mod_dir", "").strip())
+        return bool(props and props.target_mod_dir.strip())
 
     def execute(self, context):
         props = context.scene.xxmi_custom_physics_props
@@ -663,11 +914,18 @@ class XXMI_OT_load_physics_from_mod(bpy.types.Operator):
             self.report({'ERROR'}, "모드 폴더 경로를 먼저 지정해주세요.")
             return {'CANCELLED'}
 
-        if os.path.isfile(target_dir):
+        ini_path = target_dir if os.path.isfile(target_dir) else None
+        if ini_path:
             target_dir = os.path.dirname(target_dir)
 
-        props.target_mod_dir = target_dir
-        success, msg = _load_physics_from_mod(target_dir, context, props)
+        if props.is_preview_running:
+            stop_physics_preview(context)
+        ensure_all_objects_in_object_mode(context)
+        try:
+            success, msg = _load_physics_from_mod(target_dir, context, props, ini_path=ini_path)
+        except (OSError, ValueError) as error:
+            self.report({'ERROR'}, str(error))
+            return {'CANCELLED'}
         if not success:
             self.report({'WARNING'}, msg)
             return {'CANCELLED'}

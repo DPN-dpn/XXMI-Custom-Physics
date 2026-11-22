@@ -1,0 +1,737 @@
+// ============================================================================
+// XXMI Custom Physics - SRMI Compute Shader (Modular Plugin Architecture)
+// ============================================================================
+struct Vertex {
+    float3 position;
+    float3 normal;
+    float4 tangent;
+};
+
+Texture1D<float4> IniParams : register(t120);
+StructuredBuffer<Vertex> LiveMesh : register(t50);
+StructuredBuffer<Vertex> BaseMesh : register(t52);
+StructuredBuffer<float> Weights : register(t53);
+RWStructuredBuffer<Vertex> Output : register(u5);
+RWStructuredBuffer<float4> PhysState : register(u6);
+
+StructuredBuffer<uint> PhysicsConfig : register(t55);
+struct BoneConfig {
+    uint root_idx;
+    uint aux_idx;
+    uint bone_type;
+    uint chain_segs;
+    float stiff_k;
+    float damp_c;
+    float inertia_scale;
+    float idle_scale;
+    float speed;
+    float whip_extra;
+    float gravity_factor;
+    float side_sign;
+    float head_cancel;
+};
+#define NUM_BONES (PhysicsConfig[0 + 0])
+#define VERTEX_COUNT (PhysicsConfig[1 + 0])
+#define MAX_DISP (asfloat(PhysicsConfig[2 + 0]))
+float BONE_SCALE(uint b) { return asfloat(PhysicsConfig[3 + NUM_BONES * 0 + b * 1 + 0]); }
+float PEAK_WEIGHT(uint b) { return asfloat(PhysicsConfig[3 + NUM_BONES * 1 + b * 1 + 0]); }
+uint BONE_TYPE(uint b) { return PhysicsConfig[3 + NUM_BONES * 2 + b * 1 + 0]; }
+float4 BONE_PARAM0(uint b) { return float4(asfloat(PhysicsConfig[3 + NUM_BONES * 3 + b * 4 + 0]), asfloat(PhysicsConfig[3 + NUM_BONES * 3 + b * 4 + 1]), asfloat(PhysicsConfig[3 + NUM_BONES * 3 + b * 4 + 2]), asfloat(PhysicsConfig[3 + NUM_BONES * 3 + b * 4 + 3])); }
+float3 BONE_REST_ROOT(uint b) { return float3(asfloat(PhysicsConfig[3 + NUM_BONES * 7 + b * 3 + 0]), asfloat(PhysicsConfig[3 + NUM_BONES * 7 + b * 3 + 1]), asfloat(PhysicsConfig[3 + NUM_BONES * 7 + b * 3 + 2])); }
+float3 BONE_REST_TIP(uint b) { return float3(asfloat(PhysicsConfig[3 + NUM_BONES * 10 + b * 3 + 0]), asfloat(PhysicsConfig[3 + NUM_BONES * 10 + b * 3 + 1]), asfloat(PhysicsConfig[3 + NUM_BONES * 10 + b * 3 + 2])); }
+BoneConfig BONES(uint b) { BoneConfig cfg; cfg.root_idx = PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 0]; cfg.aux_idx = PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 1]; cfg.bone_type = PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 2]; cfg.chain_segs = PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 3]; cfg.stiff_k = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 4]); cfg.damp_c = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 5]); cfg.inertia_scale = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 6]); cfg.idle_scale = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 7]); cfg.speed = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 8]); cfg.whip_extra = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 9]); cfg.gravity_factor = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 10]); cfg.side_sign = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 11]); cfg.head_cancel = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 12]); return cfg; }
+
+// 1. 바스트 모핑 본(가슴) 전용 물리 적분: 전후·상하 탄성 및 흉부 호흡
+void SimulateBust(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b, inout float3 prev_disp, inout float3 spring_vel) {
+    float3 anim_vel = raw_vel / (1.0 + length(raw_vel) * 0.5);
+    float3 ext_force = -anim_vel * (12.0 * cfg.inertia_scale);
+
+    if (cfg.idle_scale > 0.001) {
+        float breath_t = time * (2.8 * cfg.speed) + float(b) * 0.785398;
+        ext_force += float3(0.0, sin(breath_t) * 1.5, cos(breath_t) * 1.0) * cfg.idle_scale;
+    }
+
+    [unroll]
+    for (int step = 0; step < 4; step++) {
+        float3 accel = ext_force - cfg.stiff_k * prev_disp - cfg.damp_c * spring_vel;
+        spring_vel = clamp(spring_vel + accel * sub_dt, -2.5, 2.5);
+        prev_disp = clamp(prev_disp + spring_vel * sub_dt, -0.035, 0.035);
+    }
+}
+
+// 6. 바보털 본 전용 (고탄성 안테나 줄기 + 통통 튀는 끝단 채찍)
+void SimulateHairAhoge(
+    BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b,
+    inout float3 d1, inout float3 v1,
+    inout float3 d2, inout float3 v2,
+    inout float3 d3, inout float3 v3,
+    inout float wave_phase
+) {
+    float3 R0 = BONE_REST_ROOT(b);
+    float3 R3 = BONE_REST_TIP(b);
+    float3 chain_vec = R3 - R0;
+    float total_len = length(chain_vec);
+    if (total_len < 0.02) total_len = 0.18;
+    float seg_len = total_len / 3.0;
+    float3 dir_rest = (length(chain_vec) > 1e-4) ? normalize(chain_vec) : float3(0.0, 0.0, 1.0);
+
+    float3 R1 = R0 + dir_rest * seg_len;
+    float3 R2 = R0 + dir_rest * (seg_len * 2.0);
+
+    float3 P1 = R1 + d1;
+    float3 P2 = R2 + d2;
+    float3 P3 = R3 + d3;
+
+    float3 anim_vel = raw_vel / (1.0 + length(raw_vel) * 0.35);
+    float3 f_inertia = float3(-anim_vel.x * 0.60, -anim_vel.y * 0.60, -anim_vel.z * 0.50) * (6.5 * cfg.inertia_scale);
+
+    float dt_full = sub_dt * 4.0;
+    wave_phase = fmod(wave_phase + dt_full * cfg.speed * 2.20, 628.3185);
+    float wind_amp = 0.025 * cfg.idle_scale;
+    float3 f_wind = float3(sin(wave_phase) * 0.75, cos(wave_phase * 1.15) * 0.55, sin(wave_phase * 1.6) * 0.30) * wind_amp;
+
+    float k_bend1 = cfg.stiff_k * 4.50;
+    float k_bend2 = cfg.stiff_k * 2.60;
+    float k_bend3 = cfg.stiff_k * 1.45;
+    float damp_k = max(6.0, cfg.damp_c * 1.40);
+    float whip_gain = 1.0 + 0.30 * cfg.whip_extra;
+
+    [unroll]
+    for (int step = 0; step < 4; step++) {
+        float3 P1_old = P1;
+        float3 P2_old = P2;
+        float3 P3_old = P3;
+
+        float3 T1 = R1;
+        float3 d01_c = P1 - R0;
+        float3 dir01_c = (length(d01_c) > 1e-4) ? normalize(d01_c) : dir_rest;
+        float3 T2 = P1 + normalize(lerp(dir_rest, dir01_c, 0.45)) * seg_len;
+
+        float3 d12_c = P2 - P1;
+        float3 dir12_c = (length(d12_c) > 1e-4) ? normalize(d12_c) : dir01_c;
+        float3 T3 = P2 + normalize(lerp(dir_rest, dir12_c, 0.50)) * seg_len;
+
+        float3 a1 = f_inertia * 0.65 + f_wind * 0.45 + (T1 - P1) * k_bend1 - v1 * damp_k;
+        float3 a2 = f_inertia * (0.95 * whip_gain) + f_wind * 0.85 + (T2 - P2) * k_bend2 - v2 * damp_k;
+        float3 a3 = f_inertia * (1.30 * whip_gain) + f_wind * 1.25 + (T3 - P3) * k_bend3 - v3 * damp_k;
+
+        v1 = clamp(v1 + a1 * sub_dt, float3(-3.5, -3.5, -3.5), float3(3.5, 3.5, 3.5));
+        v2 = clamp(v2 + a2 * sub_dt, float3(-4.5, -4.5, -4.5), float3(4.5, 4.5, 4.5));
+        v3 = clamp(v3 + a3 * sub_dt, float3(-5.5, -5.5, -5.5), float3(5.5, 5.5, 5.5));
+
+        P1 += v1 * sub_dt;
+        P2 += v2 * sub_dt;
+        P3 += v3 * sub_dt;
+
+        [unroll]
+        for (int it = 0; it < 3; it++) {
+            float3 d01 = P1 - R0;
+            float l01 = length(d01);
+            P1 = R0 + ((l01 > 1e-5) ? (d01 / l01) : dir_rest) * seg_len;
+
+            float3 d12 = P2 - P1;
+            float l12 = length(d12);
+            P2 = P1 + ((l12 > 1e-5) ? (d12 / l12) : dir_rest) * seg_len;
+
+            float3 d23 = P3 - P2;
+            float l23 = length(d23);
+            P3 = P2 + ((l23 > 1e-5) ? (d23 / l23) : dir_rest) * seg_len;
+        }
+
+        float inv_dt = 1.0 / max(1e-4, sub_dt);
+        v1 = (P1 - P1_old) * inv_dt;
+        v2 = (P2 - P2_old) * inv_dt;
+        v3 = (P3 - P3_old) * inv_dt;
+    }
+
+    d1 = P1 - R1;
+    d2 = P2 - R2;
+    d3 = P3 - R3;
+}
+
+// 5. 롤빵/덩어리 헤어 본 전용 (단일 탄성 덩어리 스프링 - 찰랑임 없이 통통 튀는 복원)
+void SimulateHairBun(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b, inout float3 prev_disp, inout float3 spring_vel) {
+    float3 anim_vel = raw_vel / (1.0 + length(raw_vel) * 0.50);
+    float3 ext_force = -anim_vel * (11.0 * cfg.inertia_scale);
+
+    if (cfg.idle_scale > 0.001) {
+        float ph = time * (3.2 * cfg.speed) + float(b) * 1.15;
+        ext_force += float3(sin(ph) * 0.45, sin(ph * 0.7) * 0.35, cos(ph * 1.1) * 0.65) * cfg.idle_scale;
+    }
+
+    float bun_stiff = cfg.stiff_k * 1.45;
+    float bun_damp  = cfg.damp_c * 1.15;
+
+    [unroll]
+    for (int step = 0; step < 4; step++) {
+        float nonlin = 1.0 + dot(prev_disp, prev_disp) * 1200.0;
+        float3 accel = ext_force - (bun_stiff * nonlin) * prev_disp - bun_damp * spring_vel;
+        spring_vel = clamp(spring_vel + accel * sub_dt, -2.5, 2.5);
+        prev_disp  = clamp(prev_disp + spring_vel * sub_dt, -0.028, 0.028);
+    }
+}
+
+// 4. 와이드 헤어 본 전용 (자연스러운 커튼 웨이브 + PBD 길이 불변 보존)
+void SimulateHairSheet(
+    BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b,
+    inout float3 d1, inout float3 v1,
+    inout float3 d2, inout float3 v2,
+    inout float3 d3, inout float3 v3,
+    inout float wave_phase
+) {
+    float3 R0 = BONE_REST_ROOT(b);
+    float3 R3 = BONE_REST_TIP(b);
+    float3 chain_vec = R3 - R0;
+    float total_len = length(chain_vec);
+    if (total_len < 0.05) total_len = 0.80;
+    float seg_len = total_len / 3.0;
+    float3 dir_rest = (length(chain_vec) > 1e-4) ? normalize(chain_vec) : float3(0.0, 0.0, -1.0);
+
+    float3 R1 = R0 + dir_rest * seg_len;
+    float3 R2 = R0 + dir_rest * (seg_len * 2.0);
+
+    float3 P1 = R1 + d1;
+    float3 P2 = R2 + d2;
+    float3 P3 = R3 + d3;
+
+    float t_wave = time * (1.80 * max(0.4, cfg.speed));
+    float col_shift = float(b) * 0.85;
+    float base_phase = t_wave + col_shift;
+
+    float ph1 = base_phase;
+    float ph2 = base_phase - 1.20;
+    float ph3 = base_phase - 2.40;
+
+    float w1_x = sin(ph1) * 0.70 + sin(ph1 * 2.1) * 0.20;
+    float w1_y = cos(ph1 * 0.85 + 0.4) * 0.45 + cos(ph1 * 1.8) * 0.15;
+
+    float w2_x = sin(ph2) * 1.10 + sin(ph2 * 2.1) * 0.40;
+    float w2_y = cos(ph2 * 0.85 + 0.4) * 0.80 + cos(ph2 * 1.8) * 0.30;
+
+    float w3_x = sin(ph3) * 1.60 + sin(ph3 * 2.1) * 0.65;
+    float w3_y = cos(ph3 * 0.85 + 0.4) * 1.20 + cos(ph3 * 1.8) * 0.50;
+
+    float wave_amp = 0.030 * max(0.3, cfg.idle_scale) * max(0.5, cfg.whip_extra);
+    float3 f_wave1 = float3(w1_x, w1_y, 0.0) * (wave_amp * 1.0);
+    float3 f_wave2 = float3(w2_x, w2_y, 0.0) * (wave_amp * 1.8);
+    float3 f_wave3 = float3(w3_x, w3_y, 0.0) * (wave_amp * 2.8);
+
+    float3 f_gravity = float3(0.0, 0.0, -1.8 * max(0.3, cfg.gravity_factor + 0.5));
+
+    float k1 = 14.0;
+    float k2 = 9.0;
+    float k3 = 5.5;
+    float damp_k = 1.95;
+    float k_wave = 5.0;
+
+    [unroll]
+    for (int step = 0; step < 4; step++) {
+        float3 P1_old = P1;
+        float3 P2_old = P2;
+        float3 P3_old = P3;
+
+        float3 wave_c1 = (d2 - d1) * k_wave;
+        float3 wave_c2 = (d1 - d2) * k_wave + (d3 - d2) * k_wave;
+        float3 wave_c3 = (d2 - d3) * (k_wave * 1.3);
+
+        float3 a1 = (R1 - P1) * k1 + f_wave1 + wave_c1 + f_gravity * 0.50 - v1 * damp_k;
+        float3 a2 = (R2 - P2) * k2 + f_wave2 + wave_c2 + f_gravity * 0.75 - v2 * damp_k;
+        float3 a3 = (R3 - P3) * k3 + f_wave3 + wave_c3 + f_gravity * 1.00 - v3 * damp_k;
+
+        v1 += a1 * sub_dt;
+        v2 += a2 * sub_dt;
+        v3 += a3 * sub_dt;
+
+        P1 += v1 * sub_dt;
+        P2 += v2 * sub_dt;
+        P3 += v3 * sub_dt;
+
+        // PBD 세그먼트 길이 불변 투영
+        float3 d01 = P1 - R0;
+        float l01 = length(d01);
+        float3 dir01 = (l01 > 1e-5) ? (d01 / l01) : dir_rest;
+        P1 = R0 + dir01 * seg_len;
+
+        float3 d12 = P2 - P1;
+        float l12 = length(d12);
+        float3 dir12 = (l12 > 1e-5) ? (d12 / l12) : dir01;
+        P2 = P1 + dir12 * seg_len;
+
+        float3 d23 = P3 - P2;
+        float l23 = length(d23);
+        float3 dir23 = (l23 > 1e-5) ? (d23 / l23) : dir12;
+        P3 = P2 + dir23 * seg_len;
+
+        float inv_dt = 1.0 / max(1e-4, sub_dt);
+        v1 = (P1 - P1_old) * inv_dt;
+        v2 = (P2 - P2_old) * inv_dt;
+        v3 = (P3 - P3_old) * inv_dt;
+    }
+
+    d1 = P1 - R1;
+    d2 = P2 - R2;
+    d3 = P3 - R3;
+}
+
+// 3. 갈래형 헤어 본 전용 (아케이드 날개 실루엣 + 속도 양력 + 노면 진동 바운스 + 코너링 원심력)
+void SimulateHairStrand(
+    BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b,
+    float3 vanilla_dir, float vanilla_stimulus, float road_bounce, float turn_rate,
+    inout float3 d1, inout float3 v1,
+    inout float3 d2, inout float3 v2,
+    inout float3 d3, inout float3 v3,
+    inout float wave_phase
+) {
+    float3 R0 = BONE_REST_ROOT(b);
+    float3 R3 = BONE_REST_TIP(b);
+    float chain_len = length(R3 - R0);
+    if (chain_len < 0.10) chain_len = 0.90;
+    float L1 = chain_len * 0.333;
+    float L2 = chain_len * 0.333;
+    float L3 = chain_len * 0.334;
+
+    float side = cfg.side_sign;
+    float s = vanilla_stimulus;
+
+    // [모듈 C] 1. 아케이드 날개형 기본 실루엣 (Wing Silhouette: 양옆 25~35도 시원한 볼륨 전개)
+    // 얌전하게 밑으로 축 처지지 않고, 가만히 서 있거나 저속 주행 시에도 풍성하고 예쁜 A-to-Wing 자세 유지
+    float wing_idle = max(0.40, cfg.idle_scale);
+    float3 f_wing1 = float3(side * 0.06, 0.015, 0.015) * wing_idle;
+    float3 f_wing2 = float3(side * 0.14, 0.035, 0.035) * wing_idle;
+    float3 f_wing3 = float3(side * 0.24, 0.060, 0.060) * wing_idle;
+
+    // [모듈 C] 2. 속도 비례 공기역학 양력 (Aerodynamic Lift & Air Trail)
+    // 달릴 때 뒤로 밀리는 힘 + 위쪽(+Z)으로 활짝 솟구쳐 떠오르는 양력(Lift) + 익폭 확장(Spread)
+    float3 f_trail = vanilla_dir * (s * 0.35 * max(0.4, cfg.inertia_scale));
+    f_trail.y = max(0.0, f_trail.y); // 몸통 전방 파고듦 원천 차단
+
+    float lift_power = (s * s) * 0.22 * max(0.5, cfg.inertia_scale);
+    float3 f_lift = float3(0.0, 0.0, lift_power);
+    float3 f_spread = float3(side * (s * 0.10), 0.0, 0.0);
+    float3 f_aero = f_trail + f_lift + f_spread;
+
+    // [모듈 A 융합] 3. 노면 진동 바운스 연동 (Road Bounce Resonance: 스쿠터 덜컹거림에 맞춰 통통 튐)
+    float3 f_bounce = float3(0.0, 0.0, road_bounce);
+
+    // [모듈 A 융합] 4. 코너링 횡방향 원심력 (Centrifugal Sway)
+    float3 f_turn = float3(-turn_rate * 0.15, 0.0, 0.0);
+
+    // 5. 다관절 펄럭임 파동 (Flapping Flutter Wave)
+    float wave_freq = (2.2 + s * 2.5) * max(0.4, cfg.speed);
+    float t_flapp = time * wave_freq;
+    float p1 = t_flapp + side * 0.50;
+    float p2 = p1 - 0.90;
+    float p3 = p1 - 1.80;
+
+    float flapp_amp = (0.012 + s * 0.028) * max(0.3, cfg.idle_scale);
+    float3 flapp1 = float3(sin(p1) * 0.40, cos(p1 * 0.80) * 0.50, sin(p1 * 1.20) * 0.30) * flapp_amp;
+    float3 flapp2 = float3(sin(p2) * 0.80, cos(p2 * 0.80) * 1.00, sin(p2 * 1.20) * 0.60) * flapp_amp;
+    float3 flapp3 = float3(sin(p3) * 1.40, cos(p3 * 0.80) * 1.60, sin(p3 * 1.20) * 1.00) * flapp_amp;
+
+    // 6. 각 마디별 점진적 목표 변위 합성 (뿌리는 탄탄하게, 끝단으로 갈수록 크게 증폭)
+    float3 target_disp1 = f_wing1 + f_aero * 0.25 + f_bounce * 0.25 + flapp1 + f_turn * 0.25;
+    float3 target_disp2 = f_wing2 + f_aero * 0.65 + f_bounce * 0.65 + flapp2 + f_turn * 0.65;
+    float3 target_disp3 = f_wing3 + f_aero * 1.20 + f_bounce * 1.35 + flapp3 + f_turn * 1.00;
+
+    // 7. 구면 호(Arc) 곡률 보정 (수평으로 날리는 만큼 위로 들려 길이가 절대 늘어나지 않음: Zero Stretch)
+    float h1 = length(target_disp1.xy);
+    float h2 = length(target_disp2.xy);
+    float h3 = length(target_disp3.xy);
+
+    target_disp1.z += (h1 * h1) / (2.0 * max(0.20, L1));
+    target_disp2.z += (h2 * h2) / (2.0 * max(0.40, L1 + L2));
+    target_disp3.z += (h3 * h3) / (2.0 * max(0.60, chain_len));
+
+    // 8. 2차 스프링-감쇠 물리 적분 (마디 간 굽힘 탄성으로 각목화 원천 방지 및 우아한 포물선 형성)
+    float omega = 12.0;
+    float k_spring = omega * omega;
+    float c_damp = 2.0 * omega * 0.65;
+
+    [unroll]
+    for (int step = 0; step < 4; step++) {
+        float3 bend2 = d2 - d1;
+        float3 bend3 = d3 - d2;
+
+        float3 a1 = (target_disp1 - d1) * k_spring + bend2 * (k_spring * 0.35) - v1 * c_damp;
+        float3 a2 = (target_disp2 - d2) * k_spring - bend2 * (k_spring * 0.35) + bend3 * (k_spring * 0.35) - v2 * c_damp;
+        float3 a3 = (target_disp3 - d3) * k_spring - bend3 * (k_spring * 0.35) - v3 * c_damp;
+
+        v1 += a1 * sub_dt;
+        v2 += a2 * sub_dt;
+        v3 += a3 * sub_dt;
+
+        d1 += v1 * sub_dt;
+        d2 += v2 * sub_dt;
+        d3 += v3 * sub_dt;
+
+        // 마디별 최대 회절각 안전 클램프
+        float max_d1 = L1 * 0.75;
+        float max_d2 = (L1 + L2) * 0.85;
+        float max_d3 = chain_len * 0.95;
+
+        float len1 = length(d1);
+        if (len1 > max_d1 && len1 > 1e-5) d1 = (d1 / len1) * max_d1;
+        float len2 = length(d2);
+        if (len2 > max_d2 && len2 > 1e-5) d2 = (d2 / len2) * max_d2;
+        float len3 = length(d3);
+        if (len3 > max_d3 && len3 > 1e-5) d3 = (d3 / len3) * max_d3;
+    }
+}
+
+// 2. 힙 모핑 본(엉덩이) 전용 물리 적분: 절제된 진폭 + 비선형 콜라겐 경화(과도한 압축·인장 방지) + 보행 스윙->상하 리프트 변환
+void SimulateHip(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b, inout float3 prev_disp, inout float3 spring_vel) {
+    float3 anim_vel = raw_vel / (1.0 + length(raw_vel) * 0.65);
+    float side_sign = cfg.side_sign;
+
+    float3 hip_drive = float3(
+        -anim_vel.x * 0.75 + side_sign * anim_vel.y * 0.20,
+        -anim_vel.y * 0.08,
+        -anim_vel.z * 0.85 + anim_vel.y * 0.55
+    );
+    float3 ext_force = hip_drive * (8.5 * cfg.inertia_scale);
+
+    if (cfg.idle_scale > 0.001) {
+        float sway_t = time * (2.0 * cfg.speed) + float(b) * 1.570796;
+        ext_force += float3(sin(sway_t) * 0.35, 0.0, cos(sway_t) * 0.60) * cfg.idle_scale;
+    }
+
+    float3 stiff_vec = float3(cfg.stiff_k * 1.35, cfg.stiff_k * 2.4, cfg.stiff_k * 1.35);
+    float3 damp_vec  = float3(cfg.damp_c * 1.25,  cfg.damp_c * 1.8,  cfg.damp_c * 1.25);
+
+    [unroll]
+    for (int step = 0; step < 4; step++) {
+        float nonlin = 1.0 + dot(prev_disp, prev_disp) * 2200.0;
+        float3 accel = ext_force - (stiff_vec * nonlin) * prev_disp - damp_vec * spring_vel;
+        spring_vel = clamp(spring_vel + accel * sub_dt, float3(-1.5, -0.6, -1.8), float3(1.5, 0.6, 1.8));
+        prev_disp  = clamp(prev_disp + spring_vel * sub_dt, float3(-0.012, -0.002, -0.016), float3(0.012, 0.005, 0.016));
+    }
+}
+
+
+
+// The tracker writes current and previous orthonormal frames after validating the sample.
+float3 StabilizeActorDelta(float3 measured, float3 root, float time, float dt, uint boneCount)
+{
+    uint slot = boneCount * 8 + 2;
+    float4 sample = PhysState[slot];
+    if (sample.z < 0.5 || abs(time - sample.x) > 0.0001 ||
+            abs(sample.y - dt) > 0.002)
+        return measured;
+
+    float3 center = PhysState[slot + 1].xyz;
+    float3 offset = root - center;
+    float3 x = PhysState[slot + 2].xyz;
+    float3 y = PhysState[slot + 3].xyz;
+    float3 z = cross(x, y);
+    float3 oldX = PhysState[slot + 5].xyz;
+    float3 oldY = PhysState[slot + 6].xyz;
+    float3 previous = PhysState[slot + 4].xyz +
+        oldX * dot(offset, x) + oldY * dot(offset, y) + cross(oldX, oldY) * dot(offset, z);
+    float3 bodyDelta = root - previous;
+    float3 localDelta = measured - bodyDelta;
+    float3 smoothBody = (PhysState[slot + 7].xyz + cross(PhysState[slot + 8].xyz, offset)) * sample.y;
+    return length(bodyDelta) < 0.25 ? localDelta + lerp(bodyDelta, smoothBody, 0.25) : measured;
+}
+
+
+float3 ApplyDisp_Bust(uint b, float w, float3 v_pos) {
+    uint base_slot = b * 8;
+    float3 disp_1 = PhysState[base_slot + 0].xyz;
+    return disp_1 * (w * BONE_SCALE(b));
+}
+
+float3 ApplyDisp_HairAhoge(uint b, float w, float3 v_pos) {
+    uint base_slot = b * 8;
+    float3 disp_1 = PhysState[base_slot + 0].xyz;
+    float4 p0 = BONE_PARAM0(b); // .x=whip, .y=wave, .z=root_pin, .w=stiff
+    float u_raw = saturate(w / PEAK_WEIGHT(b));
+    float r_pin = p0.z;
+    float u = (r_pin > 0.001) ? saturate((u_raw - r_pin) / max(0.05, 1.0 - r_pin)) : u_raw;
+
+    float3 disp_2 = PhysState[base_slot + 3].xyz;
+    float3 disp_3 = PhysState[base_slot + 5].xyz;
+
+    float whip_gain = clamp(p0.x, 0.2, 1.8);
+    float3 d_stage3 = disp_3 * (0.85 + 0.30 * whip_gain);
+
+    // C1 연속 구분적 스무스스텝(Smoothstep) 체인 보간
+    float3 d_blend;
+    if (u <= 0.333333) {
+        float t = u * 3.0;
+        float s = t * t * (3.0 - 2.0 * t);
+        d_blend = disp_1 * s;
+    } else if (u <= 0.666667) {
+        float t = (u - 0.333333) * 3.0;
+        float s = t * t * (3.0 - 2.0 * t);
+        d_blend = lerp(disp_1, disp_2, s);
+    } else {
+        float t = (u - 0.666667) * 3.0;
+        float s = t * t * (3.0 - 2.0 * t);
+        d_blend = lerp(disp_2, d_stage3, s);
+    }
+
+    float st = clamp(BONE_SCALE(b) * PEAK_WEIGHT(b), 0.5, 1.35);
+    return d_blend * st;
+}
+
+float3 ApplyDisp_HairBun(uint b, float w, float3 v_pos) {
+    uint base_slot = b * 8;
+    float3 disp_1 = PhysState[base_slot + 0].xyz;
+    return disp_1 * (w * BONE_SCALE(b));
+}
+
+float3 ApplyDisp_HairSheet(uint b, float w, float3 v_pos) {
+    uint base_slot = b * 8;
+    float3 disp_1 = PhysState[base_slot + 0].xyz;
+    float3 disp_2 = PhysState[base_slot + 3].xyz;
+    float3 disp_3 = PhysState[base_slot + 5].xyz;
+
+    float u = saturate(w / PEAK_WEIGHT(b));
+
+    // C1 연속 구분적 스무스스텝(Smoothstep) 체인 보간
+    float3 d_blend;
+    if (u <= 0.333333) {
+        float t = u * 3.0;
+        float s = t * t * (3.0 - 2.0 * t);
+        d_blend = disp_1 * s;
+    } else if (u <= 0.666667) {
+        float t = (u - 0.333333) * 3.0;
+        float s = t * t * (3.0 - 2.0 * t);
+        d_blend = lerp(disp_1, disp_2, s);
+    } else {
+        float t = (u - 0.666667) * 3.0;
+        float s = t * t * (3.0 - 2.0 * t);
+        d_blend = lerp(disp_2, disp_3, s);
+    }
+
+    return d_blend;
+}
+
+float3 ApplyDisp_HairStrand(uint b, float w, float3 v_pos) {
+    uint base_slot = b * 8;
+    float3 disp_1 = PhysState[base_slot + 0].xyz;
+    float3 disp_2 = PhysState[base_slot + 3].xyz;
+    float3 disp_3 = PhysState[base_slot + 5].xyz;
+
+    float u = saturate(w / PEAK_WEIGHT(b));
+
+    // C1 연속 구분적 스무스스텝(Smoothstep) 체인 보간 (단면 수축 및 비틀림 100% 방지)
+    float3 d_blend;
+    if (u <= 0.333333) {
+        float t = u * 3.0;
+        float s = t * t * (3.0 - 2.0 * t);
+        d_blend = disp_1 * s;
+    } else if (u <= 0.666667) {
+        float t = (u - 0.333333) * 3.0;
+        float s = t * t * (3.0 - 2.0 * t);
+        d_blend = lerp(disp_1, disp_2, s);
+    } else {
+        float t = (u - 0.666667) * 3.0;
+        float s = t * t * (3.0 - 2.0 * t);
+        d_blend = lerp(disp_2, disp_3, s);
+    }
+
+    return d_blend;
+}
+
+float3 ApplyDisp_Hip(uint b, float w, float3 v_pos) {
+    uint base_slot = b * 8;
+    float3 disp_1 = PhysState[base_slot + 0].xyz;
+    float3 raw_disp = disp_1;
+    float raw_len = length(raw_disp);
+    if (raw_len > 1e-5) {
+        float max_hip_disp = 0.015;
+        float sat_len = max_hip_disp * (raw_len / (raw_len + max_hip_disp * 0.85));
+        raw_disp *= (sat_len / raw_len);
+    }
+    float3 hip_arc = float3(
+        raw_disp.x,
+        max(0.0, raw_disp.y * 0.25) + abs(raw_disp.z) * 0.16 - raw_disp.z * 0.08,
+        raw_disp.z
+    );
+    return hip_arc * (w * BONE_SCALE(b));
+}
+
+
+float3 ApplyBoneDisplacement(uint b, float w, float3 v_pos) {
+    uint bt = BONE_TYPE(b);
+    if (bt == 1) return ApplyDisp_Hip(b, w, v_pos);
+    if (bt == 2) return ApplyDisp_HairStrand(b, w, v_pos);
+    if (bt == 3) return ApplyDisp_HairSheet(b, w, v_pos);
+    if (bt == 4) return ApplyDisp_HairBun(b, w, v_pos);
+    if (bt == 5) return ApplyDisp_HairAhoge(b, w, v_pos);
+    return ApplyDisp_Bust(b, w, v_pos);
+}
+
+void UpdateMotion() {
+        float time = IniParams.Load(int2(87, 0)).x;
+
+        for (uint b = 0; b < NUM_BONES; b++) {
+            uint base_idx = b * 8;
+            float4 s0 = PhysState[base_idx + 0];
+            float4 s1 = PhysState[base_idx + 1];
+            float4 s2 = PhysState[base_idx + 2];
+            float4 s3 = PhysState[base_idx + 3];
+            float4 s4 = PhysState[base_idx + 4];
+            float4 s5 = PhysState[base_idx + 5];
+            float4 s6 = PhysState[base_idx + 6];
+
+            float3 prev_disp  = s0.xyz;
+            float  wave_phase = s0.w;
+            float3 spring_vel = s1.xyz;
+            float  prev_time  = s1.w;
+            float3 prev_root  = s2.xyz;
+            float  init_flag  = s2.w;
+            float3 tip_disp   = s3.xyz;
+            float3 tip_vel    = s4.xyz;
+            float3 d3         = s5.xyz;
+            float3 v3         = s6.xyz;
+
+            BoneConfig cfg = BONES(b);
+            float3 curr_root = 0.55 * LiveMesh[cfg.root_idx].position + 0.45 * LiveMesh[cfg.aux_idx].position;
+            float root_len = length(curr_root);
+            if (!(root_len > 1e-4 && root_len < 1000.0)) {
+                curr_root = prev_root;
+            }
+
+            if (init_flag < 0.5) {
+                prev_disp  = float3(0.0, 0.0, 0.0);
+                spring_vel = float3(0.0, 0.0, 0.0);
+                tip_disp   = float3(0.0, 0.0, 0.0);
+                tip_vel    = float3(0.0, 0.0, 0.0);
+                d3         = float3(0.0, 0.0, 0.0);
+                v3         = float3(0.0, 0.0, 0.0);
+                wave_phase = (cfg.side_sign >= 0.0) ? 0.0 : 1.7;
+                prev_root  = curr_root;
+                prev_time  = time;
+                init_flag  = 1.0;
+            } else {
+                float raw_dt = time - prev_time;
+                if (abs(raw_dt) > 0.0005) {
+                    float dt = clamp(raw_dt, 0.002, 0.04);
+                    float3 delta = StabilizeActorDelta(curr_root - prev_root, curr_root, time, raw_dt, NUM_BONES);
+
+                    if (length(delta) > 0.25 || raw_dt < 0.0 || raw_dt > 0.15) {
+                        delta = float3(0.0, 0.0, 0.0);
+                        spring_vel = float3(0.0, 0.0, 0.0);
+                        tip_vel = float3(0.0, 0.0, 0.0);
+                        v3 = float3(0.0, 0.0, 0.0);
+                    }
+
+                    float3 raw_vel = delta / dt;
+                    float sub_dt = dt * 0.25;
+
+                    if (cfg.bone_type == 0) {
+                        SimulateBust(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel);
+                    }                     else if (cfg.bone_type == 1) {
+                        SimulateHip(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel);
+                    }                     else if (cfg.bone_type == 2) {
+                        float root_speed = length(raw_vel);
+SimulateHairStrand(cfg, raw_vel, time, sub_dt, b, -raw_vel / max(root_speed, 1e-3), saturate(root_speed * 0.40), 0.0, 0.0, prev_disp, spring_vel, tip_disp, tip_vel, d3, v3, wave_phase);
+                    }                     else if (cfg.bone_type == 3) {
+                        SimulateHairSheet(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel, tip_disp, tip_vel, d3, v3, wave_phase);
+                    }                     else if (cfg.bone_type == 4) {
+                        SimulateHairBun(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel);
+                    }                     else if (cfg.bone_type == 5) {
+                        SimulateHairAhoge(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel, tip_disp, tip_vel, d3, v3, wave_phase);
+                    }
+
+                    prev_root = curr_root;
+                    prev_time = time;
+                }
+            }
+
+            PhysState[base_idx + 0] = float4(prev_disp, wave_phase);
+            PhysState[base_idx + 1] = float4(spring_vel, prev_time);
+            PhysState[base_idx + 2] = float4(prev_root, init_flag);
+            PhysState[base_idx + 3] = float4(tip_disp, 0.0);
+            PhysState[base_idx + 4] = float4(tip_vel, 0.0);
+            PhysState[base_idx + 5] = float4(d3, 0.0);
+            PhysState[base_idx + 6] = float4(v3, 0.0);
+        }
+}
+
+
+StructuredBuffer<float4> MorphFrames : register(t57);
+
+bool HasMorphFrames(uint count)
+{
+    uint rows, stride;
+    MorphFrames.GetDimensions(rows, stride);
+    return rows == count * 2 + 1 && MorphFrames[0].x == 31415.0;
+}
+
+void BlendMorphSwing(uint bone, float weight, float3 drive, inout float4 real, inout float4 dual)
+{
+    float4 frame = MorphFrames[1 + bone * 2];
+    float4 axis = MorphFrames[2 + bone * 2];
+    float3 offset = (drive - axis.xyz * dot(axis.xyz, drive)) / frame.w;
+    float slope = length(offset);
+    if (slope < 1e-10)
+        return;
+    float3 target = normalize(axis.xyz + offset * min(1.0, axis.w / slope));
+    float4 rotation = normalize(float4(cross(axis.xyz, target), 1.0 + dot(axis.xyz, target)));
+    real += weight * (rotation - float4(0, 0, 0, 1));
+    dual.xyz += weight * cross(frame.xyz, rotation.xyz);
+}
+
+float3 RotateMorphVector(float3 direction, float4 q)
+{
+    return direction + 2.0 * cross(q.xyz, cross(q.xyz, direction) + q.w * direction);
+}
+
+void ApplyMorphSwing(inout Vertex v, float4 real, float4 dual)
+{
+    float scale = rcp(length(real));
+    float4 q = real * scale;
+    float4 d = dual * scale;
+    d -= q * dot(q, d);
+    float3 translation = 2.0 * (q.w * d.xyz - d.w * q.xyz + cross(q.xyz, d.xyz));
+    v.position = RotateMorphVector(v.position, q) + translation;
+    v.normal = RotateMorphVector(v.normal, q);
+    v.tangent.xyz = RotateMorphVector(v.tangent.xyz, q);
+}
+
+
+void DeformVertex(uint i) {
+    Vertex v = BaseMesh[i];
+    uint weight_offset = i * (NUM_BONES + 1);
+
+    float3 total_disp = float3(0.0, 0.0, 0.0);
+    float sum_w = 0.0;
+    bool has_frames = HasMorphFrames(NUM_BONES);
+    float4 morph_real = float4(0, 0, 0, 1);
+    float4 morph_dual = 0;
+
+    for (uint b = 0; b < NUM_BONES; b++) {
+        float w = Weights[weight_offset + b];
+        if (w > 0.0001) {
+            if (has_frames && MorphFrames[1 + b * 2].w > 1e-5) {
+                BlendMorphSwing(b, w, ApplyBoneDisplacement(b, 1.0, v.position), morph_real, morph_dual);
+            } else {
+                total_disp += ApplyBoneDisplacement(b, w, v.position);
+            }
+            sum_w += w;
+        }
+    }
+
+    if (sum_w > 0.0001) {
+        if (has_frames) ApplyMorphSwing(v, morph_real, morph_dual);
+        float d_len = length(total_disp);
+        if (d_len > MAX_DISP && d_len > 1e-5) {
+            total_disp = (total_disp / d_len) * MAX_DISP;
+        }
+
+        v.position += total_disp;
+
+        if (Weights[weight_offset + NUM_BONES] < 0.5) {
+            v.normal = normalize(v.normal + total_disp * 2.5);
+        }
+    }
+
+    Output[i] = v;
+}
+[numthreads(1, 1, 1)]
+void main() {
+    UpdateMotion();
+}

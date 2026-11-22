@@ -1,127 +1,38 @@
+"""
+XXMI Custom Physics - Real-Time Viewport Simulation Engine
+본 종류별 플러그인(source/bone/types/<type>/)의 simulate_preview_step 및
+apply_preview_vertex_displacement를 호출하여 뷰포트 실시간 프리뷰를 구동합니다.
+"""
+
 import bpy
 import math
+import numpy as np
 from mathutils import Vector
 from ..utils import (
     PREVIEW_SK_NAME,
     PREVIEW_BASIS_TAG,
 )
+from ..core import get_bone_plugin
 from ..bone.data import get_bone_params
+from ..bone.frames import swing_frame, to_game_axes
+from ..core.root_rotation import deform_positions, swing_transform
+from .pose import restore_pose, update_pose
 
-# 다중 오브젝트 프리뷰 런타임 캐시 (인게임 HLSL ODE 상태와 1:1 동기화)
+# 다중 오브젝트 프리뷰 런타임 캐시
 _PREVIEW_CACHE = {
     "objects_data": [],  # list of dicts per animated mesh object
     "active_bones": [],
     "norm_factor": 1.0,
     "ode_state": {
-        "bones": {},  # bname -> {"disp": Vector, "vel": Vector}
+        "bones": {},  # bname -> {"disp": Vector, "vel": Vector, "tip_disp": Vector, "tip_vel": Vector, "wave_phase": float}
         "prev_t": None,
     },
 }
 
 
-def _simulate_bust_step(b_st, anim_vel, yaw_rate, roll_rate, side_sign, t, sub_dt, stiff, damp, inertia, idle, speed):
-    """바스트 모핑 본(가슴) 전용 4-Substep ODE 물리 적분 (전후·상하 탄성 + 흉부 호흡)"""
-    bone_vel = Vector((
-        anim_vel.x,
-        anim_vel.y - side_sign * yaw_rate * 0.45,
-        anim_vel.z + side_sign * roll_rate * 0.35,
-    ))
-
-    ext_force = Vector((
-        -bone_vel.x * 12.0 * inertia,
-        -bone_vel.y * 12.0 * inertia,
-        -bone_vel.z * 12.0 * inertia,
-    ))
-
-    if idle > 0.001:
-        breath_phase = t * (2.8 * speed) + (0.0 if side_sign > 0 else 0.785398)
-        ext_force.y += math.sin(breath_phase) * 1.5 * idle
-        ext_force.z += math.cos(breath_phase) * 1.0 * idle
-
-    disp = b_st["disp"]
-    vel = b_st["vel"]
-
-    for _ in range(4):
-        accel = ext_force - disp * stiff - vel * damp
-
-        vel.x = max(-2.5, min(2.5, vel.x + accel.x * sub_dt))
-        vel.y = max(-2.5, min(2.5, vel.y + accel.y * sub_dt))
-        vel.z = max(-2.5, min(2.5, vel.z + accel.z * sub_dt))
-
-        disp.x = max(-0.035, min(0.035, disp.x + vel.x * sub_dt))
-        disp.y = max(-0.035, min(0.035, disp.y + vel.y * sub_dt))
-        disp.z = max(-0.035, min(0.035, disp.z + vel.z * sub_dt))
-
-    b_st["disp"] = disp
-    b_st["vel"] = vel
-    return disp
-
-
-def _simulate_hip_step(b_st, anim_vel, yaw_rate, roll_rate, side_sign, t, sub_dt, stiff, damp, inertia, idle, speed):
-    """
-    힙 모핑 본(엉덩이) 전용 4-Substep ODE 물리 적분:
-    - 바스트보다 절제된 진폭과 비선형 조직 경화(Cubic Tissue Stiffening)로 과도한 출렁임 및 지방 압축/인장 왜곡 차단
-    - 보행/스윙 속도를 절제된 상하·좌우 탄성으로 변환하고, 비압축 체적 보존 곡면 회전호(Incompressible Glute Arc) 적용
-    """
-    stride_y = anim_vel.y - side_sign * yaw_rate * 0.45
-    vert_z = anim_vel.z + side_sign * roll_rate * 0.35
-
-    ext_force = Vector((
-        (-anim_vel.x * 0.75 + side_sign * stride_y * 0.20) * 8.5 * inertia,
-        (-stride_y * 0.08) * 8.5 * inertia,
-        (-vert_z * 0.85 + stride_y * 0.55) * 8.5 * inertia,
-    ))
-
-    if idle > 0.001:
-        sway_phase = t * (2.0 * speed) + (0.0 if side_sign > 0 else 1.570796)
-        ext_force.x += math.sin(sway_phase) * 0.35 * idle
-        ext_force.z += math.cos(sway_phase) * 0.60 * idle
-
-    disp = b_st["disp"]
-    vel = b_st["vel"]
-
-    stiff_base = stiff * 1.35
-    damp_base = damp * 1.25
-    stiff_y = stiff * 2.4
-    damp_y = damp * 1.8
-
-    for _ in range(4):
-        # 인체 지방/피부 비선형 콜라겐 경화(Cubic Stiffening): 일정 변위 이상 늘어나거나 압축되지 않도록 복원력 급증
-        nonlin = 1.0 + disp.length_squared * 2200.0
-        accel_x = ext_force.x - disp.x * (stiff_base * nonlin) - vel.x * damp_base
-        accel_y = ext_force.y - disp.y * (stiff_y * nonlin) - vel.y * damp_y
-        accel_z = ext_force.z - disp.z * (stiff_base * nonlin) - vel.z * damp_base
-
-        vel.x = max(-1.5, min(1.5, vel.x + accel_x * sub_dt))
-        vel.y = max(-0.6, min(0.6, vel.y + accel_y * sub_dt))
-        vel.z = max(-1.8, min(1.8, vel.z + accel_z * sub_dt))
-
-        disp.x = max(-0.012, min(0.012, disp.x + vel.x * sub_dt))
-        disp.y = max(-0.002, min(0.005, disp.y + vel.y * sub_dt))
-        disp.z = max(-0.016, min(0.016, disp.z + vel.z * sub_dt))
-
-    # 소프트 탄성 한계 포화(Soft Tissue Saturation) 및 비압축 체적 보존 곡면 호(Incompressible Glute Arc)
-    raw_len = disp.length
-    sat_disp = disp.copy()
-    if raw_len > 1e-5:
-        max_hip_disp = 0.015
-        sat_len = max_hip_disp * (raw_len / (raw_len + max_hip_disp * 0.85))
-        sat_disp = disp * (sat_len / raw_len)
-
-    arc_disp = Vector((
-        sat_disp.x,
-        max(0.0, sat_disp.y * 0.25) + abs(sat_disp.z) * 0.16 - sat_disp.z * 0.08,
-        sat_disp.z,
-    ))
-    b_st["disp"] = disp
-    b_st["vel"] = vel
-    return arc_disp
-
-
 def _step_preview_ode(t, props, active_bones):
     """
-    인게임 CustomPhysicsMotion.hlsl과 100% 동일한 4-Substep Symplectic Euler ODE 적분을 수행하여
-    본 종류(바스트 모핑 vs 힙 모핑)에 따른 물리 변위 dict({bname: Vector})를 반환합니다.
+    프리뷰용 합성 모션을 플러그인의 물리 적분기에 전달합니다.
     """
     state = _PREVIEW_CACHE["ode_state"]
     prev_t = state.get("prev_t")
@@ -129,31 +40,28 @@ def _step_preview_ode(t, props, active_bones):
 
     if prev_t is None or t < prev_t or (t - prev_t) > 0.25:
         dt = 1.0 / 60.0
-        if prev_t is None:
-            for bn in active_bones:
-                bones_state[bn] = {
-                    "disp": Vector((0.0, 0.0, 0.0)),
-                    "vel": Vector((0.0, 0.0, 0.0)),
-                }
+        bones_state.clear()
     else:
         raw_dt = t - prev_t
         if abs(raw_dt) <= 0.0005:
-            return {bn: bones_state.get(bn, {}).get("disp", Vector((0.0, 0.0, 0.0))) for bn in active_bones}
+            return state["last_displacements"]
         dt = max(0.002, min(0.04, raw_dt))
 
     state["prev_t"] = t
 
-    # 3.0초 주기의 인게임 표준 몸통 모션 시뮬레이션 (선형 이동 + 토르소 회전 요/롤 복합)
+    # 3.0초 주기의 인게임 표준 몸통 모션 시뮬레이션 (2.1초 연속 보행/회전 + 0.9초 정지 관성 여진 확인)
     cycle = t % 3.0
-    if cycle < 1.4:
-        ph = (cycle / 1.4) * math.pi * 2.0
+    if cycle < 2.1:
+        ph = (cycle / 2.1) * math.pi * 4.0
+        env = math.sin((cycle / 2.1) * math.pi)
+        env_boost = 0.35 + 0.65 * env
         raw_vel = Vector((
-            math.cos(ph) * 0.14,
-            math.sin(ph) * 0.15,
-            math.sin(ph * 2.0) * 0.20,
+            math.cos(ph) * 0.22 * env_boost,
+            math.sin(ph) * 0.20 * env_boost,
+            math.sin(ph * 2.0) * 0.24 * env_boost,
         ))
-        yaw_rate = math.sin(ph) * 0.12
-        roll_rate = math.cos(ph) * 0.08
+        yaw_rate = math.sin(ph) * 0.24 * env_boost
+        roll_rate = math.cos(ph) * 0.14 * env_boost
     else:
         raw_vel = Vector((0.0, 0.0, 0.0))
         yaw_rate = 0.0
@@ -164,12 +72,11 @@ def _step_preview_ode(t, props, active_bones):
     disps_out = {}
     sub_dt = dt * 0.25
 
-    for idx, bn in enumerate(active_bones):
-        b_st = bones_state.setdefault(bn, {
-            "disp": Vector((0.0, 0.0, 0.0)),
-            "vel": Vector((0.0, 0.0, 0.0)),
-        })
+    rig = getattr(props, "anchor_obj", None) or bpy.data.objects.get("XXMI_Physics_Rig") or bpy.data.objects.get("XXMI_Breast_Rig")
+    rig_bones = rig.data.bones if (rig and rig.type == 'ARMATURE') else None
+    rig_mw = rig.matrix_world if (rig and rig.type == 'ARMATURE') else None
 
+    for idx, bn in enumerate(active_bones):
         params = get_bone_params(props, bn)
         btype = params.get("bone_type", "MORPH")
         speed = max(0.2, float(params["speed"]))
@@ -181,23 +88,72 @@ def _step_preview_ode(t, props, active_bones):
         stiff = omega * omega
         damp = 2.0 * omega * (damping * 0.55)
 
-        b_low = bn.lower()
-        is_right = ("r" in b_low or "오" in b_low or idx % 2 == 1)
-        side_sign = -1.0 if is_right else 1.0
+        side_sign = None
+        rest_root = None
+        rest_tip = None
+        if rig_bones and bn in rig_bones:
+            hw = rig_mw @ rig_bones[bn].head_local
+            subs = sorted([sb for sb in rig_bones if sb.name.startswith(bn + ".")], key=lambda x: x.name)
+            last_b = subs[-1] if subs else rig_bones[bn]
+            tw = rig_mw @ last_b.tail_local
+            rest_root = hw
+            rest_tip = tw
+            if abs(hw.x) > 0.005:
+                side_sign = 1.0 if hw.x >= 0.0 else -1.0
+        params["rest_root"] = rest_root
+        params["rest_tip"] = rest_tip
+        if side_sign is None:
+            b_low = bn.lower()
+            is_right = (b_low.endswith(".r") or "_r" in b_low or "우" in b_low or "오" in b_low)
+            is_left = (b_low.endswith(".l") or "_l" in b_low or "좌" in b_low or "왼" in b_low)
+            if is_right:
+                side_sign = -1.0
+            elif is_left:
+                side_sign = 1.0
+            else:
+                side_sign = -1.0 if (idx % 2 == 1) else 1.0
 
-        if btype == 'HIP_MORPH':
-            disps_out[bn] = _simulate_hip_step(
-                b_st, anim_vel, yaw_rate, roll_rate, side_sign, t, sub_dt, stiff, damp, inertia, idle, speed
-            )
-        else:
-            disps_out[bn] = _simulate_bust_step(
-                b_st, anim_vel, yaw_rate, roll_rate, side_sign, t, sub_dt, stiff, damp, inertia, idle, speed
-            )
+        init_phase = 0.0 if side_sign >= 0.0 else 1.7
+        b_st = bones_state.setdefault(bn, {
+            "disp": Vector((0.0, 0.0, 0.0)),
+            "vel": Vector((0.0, 0.0, 0.0)),
+            "tip_disp": Vector((0.0, 0.0, 0.0)),
+            "tip_vel": Vector((0.0, 0.0, 0.0)),
+            "wave_phase": init_phase,
+        })
+        if prev_t is None and b_st.get("wave_phase", 0.0) == 0.0 and side_sign < 0.0:
+            b_st["wave_phase"] = init_phase
 
+        plugin = get_bone_plugin(btype)
+        preview_vel = raw_vel * 0.8 if plugin.preview_uses_shader_coordinates else anim_vel
+        disps_out[bn] = plugin.simulate_preview_step(
+            b_st, preview_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt,
+            stiff, damp, inertia, idle, speed, params
+        )
+
+    state["last_displacements"] = disps_out
     return disps_out
 
 
-def preview_frame_handler(scene):
+def _rotated_preview_positions(obj, indices, base_coords, weights, transforms, gimi):
+    local = np.asarray([base_coords[i] for i in indices], dtype=np.float64)
+    to_world = np.asarray(obj.matrix_world)
+    to_local = np.asarray(obj.matrix_world.inverted_safe())
+    world = local @ to_world[:3, :3].T + to_world[:3, 3]
+    weights_matrix = np.column_stack([
+        [weights[name][i] for i in indices] if name in weights else np.zeros(len(indices))
+        for name in transforms
+    ])
+    weights_matrix[weights_matrix <= 1e-4] = 0
+    if gimi:
+        world = to_game_axes(world)
+    deformed = deform_positions(world, weights_matrix, list(transforms.values()))
+    if gimi:
+        deformed = deformed[:, [0, 2, 1]] * (1, -1, 1)
+    return deformed @ to_local[:3, :3].T + to_local[:3, 3]
+
+
+def preview_frame_handler(scene, depsgraph=None):
     props = getattr(scene, "xxmi_custom_physics_props", None)
     if not props or not props.is_preview_running:
         return
@@ -211,16 +167,49 @@ def preview_frame_handler(scene):
     t = scene.frame_current / max(fps, 24.0)
 
     disps_by_bone = _step_preview_ode(t, props, active_bones)
-    norm_factor = _PREVIEW_CACHE.get("norm_factor", 1.0)
+    bones_state = _PREVIEW_CACHE.get("ode_state", {}).get("bones", {})
 
-    bone_scales = {}
+    bone_meta = {}
+    max_disp_scale = 0.035
+    max_strength = 0.1
     for bn in active_bones:
         p = get_bone_params(props, bn)
-        st = max(0.0, float(p["strength"]))
-        bone_scales[bn] = norm_factor * st
+        btype = p.get("bone_type", "MORPH")
+        plugin = get_bone_plugin(btype)
+        st = plugin.get_effective_strength(p)
+        pw = max(0.05, float(p["peak_weight"]))
+        max_strength = max(max_strength, max(0.1, st))
+        if plugin.preview_uses_shader_coordinates:
+            disp_scale = plugin.ingame_max_disp_scale
+        else:
+            disp_scale = plugin.preview_max_disp_scale
+        max_disp_scale = max(max_disp_scale, disp_scale)
+        bone_meta[bn] = {
+            "plugin": plugin,
+            "params": p,
+            "is_chain": plugin.is_chain,
+            "strength": st,
+            "peak_w": pw,
+            "scale": (1.0 / pw) * st,
+            "b_st": bones_state.get(bn, {}),
+        }
 
-    max_strength = max([max(0.1, float(get_bone_params(props, bn)["strength"])) for bn in active_bones], default=1.0)
-    max_disp = 0.035 * max_strength
+    max_disp = max_disp_scale * max_strength
+    is_gimi = props.target_game == "GIMI"
+    transforms = {}
+    for name, points in _PREVIEW_CACHE.get("morph_frames", {}).items():
+        drive = np.asarray(disps_by_bone[name])
+        if is_gimi:
+            drive = to_game_axes(drive) * (1.5, 3.0, 0.0)
+            points = to_game_axes(points)
+        transforms[name] = swing_transform(swing_frame(points), drive * bone_meta[name]["scale"])
+
+    pose_snapshot = _PREVIEW_CACHE.get("pose_snapshot")
+    if pose_snapshot is not None:
+        try:
+            update_pose(pose_snapshot, transforms, is_gimi)
+        except ReferenceError:
+            restore_pose(_PREVIEW_CACHE.pop("pose_snapshot"))
 
     for odata in objects_data:
         obj_name = odata["obj_name"]
@@ -239,32 +228,52 @@ def preview_frame_handler(scene):
         up_vec = odata["up_vec"]
         right_vec = odata["right_vec"]
         fwd_vec = odata["fwd_vec"]
+        local_to_world = obj.matrix_world.to_3x3()
+        world_to_local = local_to_world.inverted_safe()
 
         if len(sk.data) != len(base_coords):
             continue
 
-        # 각 본별 3D 월드 변위 벡터 사전 계산
         disp_vectors = {}
         for bn in active_bones:
-            disp_local = disps_by_bone.get(bn, Vector((0.0, 0.0, 0.0)))
-            disp_vectors[bn] = right_vec * disp_local.x + fwd_vec * disp_local.y + up_vec * disp_local.z
+            disp_local = disps_by_bone.get(bn)
+            if disp_local is None:
+                disp_local = Vector((0.0, 0.0, 0.0))
+            if bone_meta[bn]["plugin"].preview_uses_shader_coordinates:
+                disp_vectors[bn] = world_to_local @ disp_local
+            else:
+                disp_vectors[bn] = right_vec * disp_local.x + fwd_vec * disp_local.y + up_vec * disp_local.z
 
-        for i in active_indices:
-            base_co = base_coords[i]
+        rotated = _rotated_preview_positions(
+            obj, active_indices, base_coords, weights_by_bone, transforms, is_gimi,
+        ) if transforms and len(active_indices) else None
+        for offset, i in enumerate(active_indices):
+            base_co = Vector(rotated[offset]) if rotated is not None else base_coords[i]
             total_disp = Vector((0.0, 0.0, 0.0))
-            sum_eff = 0.0
-            max_eff = 0.0
             for bn in active_bones:
+                if bn in transforms:
+                    continue
                 w_arr = weights_by_bone.get(bn)
-                if w_arr:
-                    eff_w = w_arr[i] * bone_scales[bn]
-                    if eff_w > 1e-4:
-                        total_disp += disp_vectors[bn] * eff_w
-                        sum_eff += eff_w
-                        if eff_w > max_eff:
-                            max_eff = eff_w
+                if not w_arr:
+                    continue
+                w = w_arr[i]
+                if w <= 1e-4:
+                    continue
+                meta = bone_meta[bn]
+                if meta["is_chain"]:
+                    u_raw = min(1.0, w / meta["peak_w"])
+                    total_disp += meta["plugin"].apply_preview_vertex_displacement(
+                        u_raw,
+                        meta["b_st"],
+                        meta["params"],
+                        right_vec=right_vec,
+                        fwd_vec=fwd_vec,
+                        up_vec=up_vec,
+                    )
+                else:
+                    total_disp += disp_vectors[bn] * (w * meta["scale"])
 
-            d_len = total_disp.length
+            d_len = (local_to_world @ total_disp).length
             if d_len > max_disp and d_len > 1e-5:
                 total_disp = (total_disp / d_len) * max_disp
 
@@ -273,8 +282,8 @@ def preview_frame_handler(scene):
 
 def stop_physics_preview(context):
     """실행 중인 뷰포트 프리뷰를 중지하고 모든 대상 오브젝트의 쉐이프키를 완벽히 정리합니다."""
-    if preview_frame_handler in bpy.app.handlers.frame_change_pre:
-        bpy.app.handlers.frame_change_pre.remove(preview_frame_handler)
+    if preview_frame_handler in bpy.app.handlers.frame_change_post:
+        bpy.app.handlers.frame_change_post.remove(preview_frame_handler)
 
     try:
         if context.screen and context.screen.is_animation_playing:
@@ -296,8 +305,15 @@ def stop_physics_preview(context):
                         obj.shape_key_remove(kb[0])
                     del obj[PREVIEW_BASIS_TAG]
 
+    pose_snapshot = _PREVIEW_CACHE.pop("pose_snapshot", None)
+    if pose_snapshot is not None:
+        try:
+            restore_pose(pose_snapshot)
+        except ReferenceError:
+            pass
     _PREVIEW_CACHE["objects_data"] = []
     _PREVIEW_CACHE["active_bones"] = []
+    _PREVIEW_CACHE.pop("morph_frames", None)
 
     if hasattr(context, "scene") and hasattr(context.scene, "xxmi_custom_physics_props"):
         context.scene.xxmi_custom_physics_props.is_preview_running = False

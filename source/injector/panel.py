@@ -42,6 +42,11 @@ class XXMI_PHYS_PT_injector(bpy.types.Panel):
         row.prop(props, "target_mod_dir", text="모드 폴더")
         row.operator("object.xxmi_physics_dir_picker", text="", icon='FILE_FOLDER')
 
+        col.label(text=f"{props.target_game} 공용 물리 라이브러리 설치 필요", icon="INFO")
+        if props.target_game == 'GIMI':
+            col.prop(props, "gimi_position_resource")
+            col.prop(props, "gimi_match_tolerance")
+
         col.separator()
         col.prop(props, "debug_mode")
         if props.debug_mode:

@@ -49,15 +49,17 @@ class XXMI_PHYS_PT_simulation(bpy.types.Panel):
         if 0 <= props.bone_item_index < len(props.bone_items):
             target_item = props.bone_items[props.bone_item_index]
 
-        # 1. 가중치(웨이트) 파라미터 섹션
+        from ..core import get_bone_plugin
+        active_btype = getattr(target_item, "bone_type", getattr(props, "bone_type", "MORPH"))
+        plugin = get_bone_plugin(active_btype)
+
+        # 1. 가중치(웨이트) 파라미터 섹션 (본 종류별 전용 UI)
         box_w = layout.box()
         w_col = box_w.column(align=True)
         if target_item:
-            w_col.label(text=f"'{target_item.name}' 가중치(웨이트) 설정:", icon='WPAINT_HLT')
-            w_col.prop(target_item, "peak_weight")
-            w_col.prop(target_item, "falloff_power")
-            w_col.prop(target_item, "smooth_iterations")
-            w_col.prop(target_item, "lock_registered_verts")
+            w_title = f"'{target_item.name}' {plugin.weight_box_title}:"
+            w_col.label(text=w_title, icon='WPAINT_HLT')
+            plugin.draw_weight_params(w_col, target_item)
         else:
             w_col.label(text="전역 가중치(웨이트) 설정:", icon='WPAINT_HLT')
             w_col.prop(props, "peak_weight")
@@ -65,24 +67,16 @@ class XXMI_PHYS_PT_simulation(bpy.types.Panel):
             w_col.prop(props, "smooth_iterations")
             w_col.prop(props, "lock_registered_verts")
 
-        # 2. 물리 움직임 파라미터 섹션
+        # 2. 물리 움직임 파라미터 섹션 (본 종류별 전용 UI)
         box_p = layout.box()
         p_col = box_p.column(align=True)
         if target_item:
-            p_col.label(text=f"'{target_item.name}' 물리 거동 파라미터:", icon='PREFERENCES')
-            p_col.prop(target_item, "strength")
-            p_col.prop(target_item, "speed")
-            p_col.prop(target_item, "damping")
-            p_col.prop(target_item, "inertia")
-            p_col.prop(target_item, "idle_motion")
-            if target_item.bone_type in {'TAIL', 'HAIR', 'SKIRT', 'WING'}:
-                p_col.separator()
-                p_col.label(text=f"'{target_item.name}' 체인 관절 파라미터:", icon='CONSTRAINT_BONE')
-                p_col.prop(target_item, "gravity_factor")
-                p_col.prop(target_item, "stiffness")
+            p_title = f"'{target_item.name}' {plugin.physics_box_title}:"
+            p_col.label(text=p_title, icon='PREFERENCES')
+            plugin.draw_physics_params(p_col, target_item)
             if len(props.bone_items) > 1:
                 p_col.separator()
-                p_col.operator("object.xxmi_copy_physics_params_to_all", text="모든 본에 현재 설정 일괄 복사", icon='COPYDOWN')
+                p_col.operator("object.xxmi_copy_physics_params_to_all", text="동일 종류 본에 현재 설정 복사", icon='COPYDOWN')
         else:
             p_col.label(text="전역 물리 움직임 파라미터:", icon='PREFERENCES')
             p_col.prop(props, "strength")

@@ -1,6 +1,7 @@
 import bpy
 from bpy.types import Panel
 from ..utils import draw_help_button
+from .operators import RUNTIME_ASSET_NAMES
 
 
 class XXMI_PHYS_PT_updater(Panel):
@@ -52,6 +53,14 @@ class XXMI_PHYS_PT_updater(Panel):
         else:
             row.enabled = bool(update_available)
             row.operator("xxmi_phys.do_update", text=update_label, icon="IMPORT")
+
+        layout.separator()
+        for game in RUNTIME_ASSET_NAMES:
+            layout.operator(
+                "xxmi_phys.download_runtime",
+                text=f"{game} 공용 물리 라이브러리 다운로드",
+                icon="IMPORT",
+            ).game = game
 
         layout.operator("xxmi_phys.open_github", text="GitHub", icon="URL")
 

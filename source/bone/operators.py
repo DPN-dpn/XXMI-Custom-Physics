@@ -34,6 +34,28 @@ _rebake_mesh_weights_from_rig = rebake_mesh_weights_from_rig
 _get_or_create_breast_rig = get_or_create_physics_rig
 
 
+def _get_default_slot_prefix(selected_type):
+    from .types import get_bone_plugin
+    plugin = get_bone_plugin(selected_type)
+    return getattr(plugin, "default_prefix", "물리 본")
+
+
+def _init_slot_from_props(item, props, selected_type):
+    segs = max(1, min(8, int(getattr(props, "chain_segments", 3))))
+    type_prefix = _get_default_slot_prefix(selected_type)
+    idx_num = len(props.bone_items)
+    try:
+        item._suppress_plugin_update = True
+        item.bone_type = selected_type
+        item.chain_segments = segs
+        item.name = f"{type_prefix} {idx_num}"
+        item.prev_name = item.name
+        item.radius_scale = getattr(props, "radius_scale", 1.15)
+        apply_bone_type_defaults(item, selected_type, segs)
+    finally:
+        item._suppress_plugin_update = False
+
+
 class XXMI_OT_bone_item_add(bpy.types.Operator):
     bl_idname = "object.xxmi_bone_item_add"
     bl_label = "물리 본 슬롯 추가"
@@ -41,36 +63,47 @@ class XXMI_OT_bone_item_add(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
+        from .types import get_bone_plugin
         props = context.scene.xxmi_custom_physics_props
-        item = props.bone_items.add()
-
-        # 이름 및 종류 설정
-        n_items = len(props.bone_items)
         selected_type = getattr(props, "bone_type", 'MORPH')
-        item.bone_type = selected_type
+        plugin = get_bone_plugin(selected_type)
 
-        type_names = {
-            'MORPH': "바스트 본",
-            'HIP_MORPH': "힙 본",
-            'TAIL': "꼬리 본",
-            'HAIR': "헤어 본",
-            'SKIRT': "스커트 본",
-            'WING': "날개 본",
-        }
-        type_prefix = type_names.get(selected_type, "물리 본")
-        item.name = f"{type_prefix} {n_items}"
-        item.prev_name = item.name
-
-        item.radius_scale = getattr(props, "radius_scale", 1.15)
-        apply_bone_type_defaults(item, selected_type)
-
-        props.bone_item_index = n_items - 1
+        if plugin.redirect_add_operator_idname and context.mode == 'EDIT_MESH':
+            op_mod, op_name = plugin.redirect_add_operator_idname.split(".", 1)
+            return getattr(getattr(bpy.ops, op_mod), op_name)()
 
         # 현재 에디트 모드에서 선택된 정점이 있다면 즉시 할당
         was_edit = (context.mode == 'EDIT_MESH')
         target_objs = get_target_mesh_objects(context)
         if was_edit:
             ensure_all_objects_in_object_mode(context)
+
+        if plugin.auto_split_lr_on_add and target_objs:
+            sel_x_vals = []
+            for obj in target_objs:
+                mesh = obj.data
+                n_verts = len(mesh.vertices)
+                if n_verts == 0:
+                    continue
+                sel_mask = np.zeros(n_verts, dtype=bool)
+                mesh.vertices.foreach_get("select", sel_mask)
+                if np.any(sel_mask):
+                    w_arr = world_vertex_positions(obj)
+                    sel_x_vals.append(w_arr[sel_mask, 0])
+            if sel_x_vals:
+                all_x = np.concatenate(sel_x_vals)
+                if len(all_x) >= 8 and float(all_x.min()) < -0.04 and float(all_x.max()) > 0.04:
+                    mid_cnt = int(np.count_nonzero(np.abs(all_x) <= 0.015))
+                    if mid_cnt == 0:
+                        if was_edit:
+                            for obj in target_objs:
+                                context.view_layer.objects.active = obj
+                                bpy.ops.object.mode_set(mode='EDIT')
+                        return bpy.ops.object.xxmi_bone_item_add_split_lr()
+
+        item = props.bone_items.add()
+        _init_slot_from_props(item, props, selected_type)
+        props.bone_item_index = len(props.bone_items) - 1
 
         data = {}
         vg_target_name = f"XXMI_{item.name}"
@@ -174,24 +207,10 @@ class XXMI_OT_bone_item_add_split_lr(bpy.types.Operator):
             return {'CANCELLED'}
 
         selected_type = getattr(props, "bone_type", 'MORPH')
-        type_names = {
-            'MORPH': "바스트 본",
-            'HIP_MORPH': "힙 본",
-            'TAIL': "꼬리 본",
-            'HAIR': "헤어 본",
-            'SKIRT': "스커트 본",
-            'WING': "날개 본",
-        }
-        type_prefix = type_names.get(selected_type, "물리 본")
 
         def _create_independent_slot(slot_data):
             item = props.bone_items.add()
-            idx_num = len(props.bone_items)
-            item.bone_type = selected_type
-            item.name = f"{type_prefix} {idx_num}"
-            item.prev_name = item.name
-            item.radius_scale = getattr(props, "radius_scale", 1.15)
-            apply_bone_type_defaults(item, selected_type)
+            _init_slot_from_props(item, props, selected_type)
 
             vg_target_name = f"XXMI_{item.name}"
             for oname, vis in slot_data.items():
@@ -821,6 +840,8 @@ class XXMI_OT_rebake_physics_weights(bpy.types.Operator):
             self.report({'WARNING'}, msg)
             return {'CANCELLED'}
 
+        from ..core.weight_state import remember_weight_inputs
+        remember_weight_inputs(context, props)
         self.report({'INFO'}, f"물리 가중치 계산 완료: {msg}")
         return {'FINISHED'}
 
