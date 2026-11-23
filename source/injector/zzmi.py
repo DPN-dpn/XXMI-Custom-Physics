@@ -8,14 +8,17 @@ from .ini_parser import (
 from ..bone.data import get_bone_params
 
 
+from .native_skinning import skinning_override_lines, skinning_resource_sections
 from .shared_runtime import (
     ACTOR_MOTION_HLSL,
+    CHAIN_SKINNING_HLSL,
     DEFORM_GROUPS,
     DEFORM_THREADS,
     MORPH_SWING_HLSL,
     ShaderConfig,
     actor_tracking_ini,
     available,
+    chain_frames_resource,
     morph_frames_resource,
     rest_positions,
     rounded_bone_configs,
@@ -33,7 +36,7 @@ def _resolve_bone_type_id(params):
     return _get_plugin_for_params(params).resolve_shader_type_id(params)
 
 
-def export_physics_motion_config_zzmi(export_dir, idx, root_vert_indices, props, head_track_info=None, body_colliders=None, rest_roots=None, rest_tips=None, vanilla_sensors=None):
+def export_physics_motion_config_zzmi(export_dir, idx, root_vert_indices, props, head_track_info=None, body_colliders=None, rest_roots=None, rest_tips=None, vanilla_sensors=None, chain_counts=None):
     from ..core import get_all_bone_plugins
 
     active_bones = [it.name for it in getattr(props, "bone_items", []) if it.name.strip()]
@@ -44,6 +47,8 @@ def export_physics_motion_config_zzmi(export_dir, idx, root_vert_indices, props,
     bone_configs = []
     for b_i, bn in enumerate(active_bones):
         params = get_bone_params(props, bn)
+        if chain_counts and bn in chain_counts:
+            params["chain_segments"] = chain_counts[bn]
         plugin = _get_plugin_for_params(params)
         btype_id = plugin.resolve_shader_type_id(params)
         rt_entry = root_vert_indices[b_i] if (root_vert_indices and b_i < len(root_vert_indices) and root_vert_indices[b_i] is not None) else 0
@@ -368,11 +373,16 @@ float3 ApplyBoneDisplacement(uint b, float w, float3 v_pos) {{
 
 {MORPH_SWING_HLSL}
 
+{CHAIN_SKINNING_HLSL}
+
 void DeformVertex(uint i) {{
     Vertex v = BaseMesh[i];
     uint weight_offset = i * (NUM_BONES + 1);
+    bool rigid = Weights[weight_offset + NUM_BONES] >= 0.5;
 
     float3 total_disp = float3(0, 0, 0);
+    float3 chain_disp = 0;
+    float chain_weight = 0;
     float sum_w = 0.0;
     bool has_frames = HasMorphFrames(NUM_BONES);
     float4 morph_real = float4(0, 0, 0, 1);
@@ -381,7 +391,11 @@ void DeformVertex(uint i) {{
     for (uint b = 0; b < NUM_BONES; b++) {{
         float w = Weights[weight_offset + b];
         if (w > 0.0001) {{
-            if (has_frames && MorphFrames[1 + b * 2].w > 1e-5) {{
+            uint chain_count = ChainSegmentCount(b, NUM_BONES);
+            if (chain_count > 0 && !rigid) {{
+                chain_disp += SkinAuthoredChain(b, chain_count, w, v.position);
+                chain_weight += saturate(w / PEAK_WEIGHT(b));
+            }} else if (has_frames && MorphFrames[1 + b * 2].w > 1e-5) {{
                 BlendMorphSwing(b, w, ApplyBoneDisplacement(b, 1.0, v.position), morph_real, morph_dual);
             }} else {{
                 total_disp += ApplyBoneDisplacement(b, w, v.position);
@@ -398,11 +412,11 @@ void DeformVertex(uint i) {{
         }}
 
         float3 p_orig = v.position;
-        float3 p_new = p_orig + total_disp;
+        float3 p_new = p_orig + total_disp + chain_disp / max(1.0, chain_weight);
         float3 final_disp = p_new - p_orig;
         v.position = p_new;
 
-        if (Weights[weight_offset + NUM_BONES] < 0.5) {{
+        if (!rigid) {{
             v.normal = normalize(v.normal + final_disp * 2.5);
         }}
     }}
@@ -419,14 +433,15 @@ void main(uint3 threadID : SV_DispatchThreadID) {{
     return hlsl_code
 
 
-def inject_physics_zzmi(ini_path, matched_buffers, props, master_idx=None, num_bones=1, custom_blend_map=None, *, has_morph_frames=False):
+def inject_physics_zzmi(ini_path, matched_buffers, props, master_idx=None, num_bones=1, custom_blend_map=None, *, has_morph_frames=False, has_chain_frames=False, skinning_bindings=None):
     backup_ini_file(ini_path)
     with open(ini_path, 'r', encoding='utf-8') as f:
         raw_lines = f.readlines()
 
     clean_lines, _ = _clean_injected_lines(raw_lines)
 
-    use_debug = bool(getattr(props, "debug_mode", False))
+    skinning_bindings = skinning_bindings or {}
+    use_debug = bool(getattr(props, "debug_mode", False) or skinning_bindings)
     toggle_key = getattr(props, "debug_toggle_key", "h").strip() or "h"
 
     breast_entries = [e for e in matched_buffers if e[4]]
@@ -458,6 +473,11 @@ def inject_physics_zzmi(ini_path, matched_buffers, props, master_idx=None, num_b
             current_sec = l_strip[1:-1].strip()
             motion_injected = False
             out_lines.append(line)
+            continue
+
+        replacement = skinning_override_lines(skinning_bindings, (current_sec or "").lower(), line, physics_guard)
+        if replacement is not None:
+            out_lines.extend(replacement)
             continue
 
         # Master Draw 섹션에서 토글 분기와 무관하게 항상 실행되는 지점에 단 하나의 통합 모션 추적 패스 주입
@@ -593,7 +613,9 @@ cs-u5 = copy ResourceCustomPhysicsExtracted_{idx}
 ResourcePhysicsAnimated_{idx} = ref cs-u5
 cs-t55 = ref ResourcePhysicsConfig_{idx}
 {f"cs-t57 = ref ResourcePhysicsMorphFrames_{idx}" if has_morph_frames else "cs-t57 = null"}
+{f"cs-t58 = ref ResourcePhysicsChainFrames_{idx}" if has_chain_frames else "cs-t58 = null"}
 {run_shader("ZZMI", "Deform")}
+cs-t58 = null
 cs-t57 = null
 cs-t55 = null
 cs-u5 = null
@@ -601,7 +623,7 @@ cs-t52 = null
 cs-t53 = null
 cs-t54 = null
 
-{shader_resources(f"ResourcePhysicsConfig_{idx}", f"CustomPhysicsConfig_{idx}")}{morph_frames_resource(idx) if has_morph_frames else ""}[ResourcePhysicsAnimated_{idx}]
+{shader_resources(f"ResourcePhysicsConfig_{idx}", f"CustomPhysicsConfig_{idx}")}{morph_frames_resource(idx) if has_morph_frames else ""}{chain_frames_resource(idx) if has_chain_frames else ""}[ResourcePhysicsAnimated_{idx}]
 
 [ResourcePhysicsMap_{idx}]
 type = StructuredBuffer
@@ -615,6 +637,7 @@ filename = {buf_filename}
 
 """
 
+    footer += skinning_resource_sections(skinning_bindings)
     footer += "; [XXMI-PHYSICS-END]\n"
     out_lines.append(footer)
 

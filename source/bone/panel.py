@@ -37,7 +37,11 @@ class XXMI_PHYS_PT_bone(bpy.types.Panel):
         layout.use_property_decorate = False
 
         # 1. 새 본 생성 옵션
-        layout.prop(props, "bone_type", text="본 종류 선택")
+        layout.prop(props, "bone_family", text="본 종류 선택")
+        if props.bone_family == 'MORPH':
+            layout.prop(props, "morph_preset")
+        elif props.bone_family == 'HAIR':
+            layout.prop(props, "hair_preset")
 
         from ..core import get_bone_plugin
         sel_plugin = get_bone_plugin(props.bone_type)
@@ -66,7 +70,11 @@ class XXMI_PHYS_PT_bone(bpy.types.Panel):
             box_item.use_property_decorate = False
 
             box_item.prop(item, "name", text="본 이름")
-            box_item.prop(item, "bone_type", text="본 종류")
+            box_item.prop(item, "bone_family", text="본 종류")
+            if item.bone_family == 'MORPH':
+                box_item.prop(item, "morph_preset")
+            elif item.bone_family == 'HAIR':
+                box_item.prop(item, "hair_preset")
             box_item.prop(item, "radius_scale", text="본 반경")
             box_item.prop(props, "show_envelope_gizmo", text="뷰포트 본 반경 표시")
 

@@ -74,6 +74,8 @@ class XXMI_PHYS_PT_simulation(bpy.types.Panel):
             p_title = f"'{target_item.name}' {plugin.physics_box_title}:"
             p_col.label(text=p_title, icon='PREFERENCES')
             plugin.draw_physics_params(p_col, target_item)
+            if plugin.follows_authored_chain:
+                p_col.prop(target_item, "preserve_native_skinning")
             if len(props.bone_items) > 1:
                 p_col.separator()
                 p_col.operator("object.xxmi_copy_physics_params_to_all", text="동일 종류 본에 현재 설정 복사", icon='COPYDOWN')

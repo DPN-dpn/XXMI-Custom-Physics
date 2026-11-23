@@ -10,7 +10,8 @@ from ..utils import (
     get_local_axes,
     read_vertex_group_arrays,
 )
-from ..bone.frames import morph_rest_frames, physics_rig
+from ..bone.frames import authored_chains, morph_rest_frames, physics_rig
+from ..core.chain_skinning import bind_chain
 from ..bone.regions import PhysicsRegions
 from .pose import capture_pose
 from .engine import (
@@ -66,6 +67,7 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
 
         try:
             morph_frames = morph_rest_frames(props, active_bones)
+            chains = authored_chains(props, active_bones)
         except ValueError as error:
             self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
@@ -136,8 +138,20 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
                 if any(weights_by_bone[bn][i] > 1e-4 for bn in active_bones) or rigid_flags[i]
             ]
 
+            chain_bindings = {}
+            if chains:
+                matrix = np.asarray(obj.matrix_world)
+                local = coordinates.reshape(-1, 3)
+                world = local @ matrix[:3, :3].T + matrix[:3, 3]
+                for name, (_, rest) in chains.items():
+                    weights = np.asarray(weights_by_bone[name])
+                    indices = np.flatnonzero((weights > 1e-4) & ~rigid)
+                    if len(indices):
+                        chain_bindings[name] = (indices, world[indices], bind_chain(world[indices], rest), weights[indices])
+
             objects_data.append({
                 "obj_name": obj.name,
+                "chain_bindings": chain_bindings,
                 "active_indices": active_indices,
                 "weights_by_bone": weights_by_bone,
                 "rigid_flags": rigid_flags,
@@ -163,7 +177,8 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
         _PREVIEW_CACHE["objects_data"] = objects_data
         _PREVIEW_CACHE["active_bones"] = active_bones
         _PREVIEW_CACHE["morph_frames"] = morph_frames
-        if morph_frames:
+        _PREVIEW_CACHE["chains"] = chains
+        if morph_frames or chains:
             _PREVIEW_CACHE["pose_snapshot"] = capture_pose(context, physics_rig(props), morph_frames)
         _PREVIEW_CACHE["norm_factor"] = (1.0 / global_peak_w) if global_peak_w > 0.05 else 1.0
         _PREVIEW_CACHE["ode_state"] = {

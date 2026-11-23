@@ -16,7 +16,10 @@ from .hlsl import SIMULATE_HAIR_BUN_HLSL, APPLY_HAIR_BUN_HLSL
 @register_bone_plugin
 class HairBunBonePlugin(BoneTypePlugin):
     type_id = "HAIR_BUN"
-    label = "롤빵/덩어리 헤어 본 (만두·단발)"
+    label = "헤어 본"
+    family_id = "HAIR"
+    preset_id = "BUN"
+    preset_label = "롤빵"
     description = "만두머리, 롤빵, 짧은 뭉치 헤어처럼 찰랑이지 않고 덩어리째 탄성 있게 흔들리는 헤어 파츠용 물리 본입니다"
     icon = "META_BALL"
     short_tag = "롤빵헤어"
@@ -25,6 +28,7 @@ class HairBunBonePlugin(BoneTypePlugin):
     physics_box_title = "롤빵/덩어리 탄성 파라미터"
 
     shader_type_id = 4
+    follows_authored_chain = True
     is_chain = False
     is_morph_shell = False
     supports_pair_bridge = False
@@ -33,7 +37,6 @@ class HairBunBonePlugin(BoneTypePlugin):
     boundary_taper_max_delta = 0.10
     boundary_taper_passes = 4
     ib_taper_max_diff = 0.14
-    requires_custom_blend_remapping = True
     requires_head_tracking = True
     preview_max_disp_scale = 0.035
     ingame_max_disp_scale = 0.035

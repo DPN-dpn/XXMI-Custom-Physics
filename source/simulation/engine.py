@@ -16,6 +16,7 @@ from ..core import get_bone_plugin
 from ..bone.data import get_bone_params
 from ..bone.frames import swing_frame, to_game_axes
 from ..core.root_rotation import deform_positions, swing_transform
+from ..core.chain_skinning import deform_chain, pose_chain
 from .pose import restore_pose, update_pose
 
 # 다중 오브젝트 프리뷰 런타임 캐시
@@ -76,6 +77,7 @@ def _step_preview_ode(t, props, active_bones):
     rig_bones = rig.data.bones if (rig and rig.type == 'ARMATURE') else None
     rig_mw = rig.matrix_world if (rig and rig.type == 'ARMATURE') else None
 
+    chains = _PREVIEW_CACHE.get("chains", {})
     for idx, bn in enumerate(active_bones):
         params = get_bone_params(props, bn)
         btype = params.get("bone_type", "MORPH")
@@ -100,6 +102,10 @@ def _step_preview_ode(t, props, active_bones):
             rest_tip = tw
             if abs(hw.x) > 0.005:
                 side_sign = 1.0 if hw.x >= 0.0 else -1.0
+        if bn in chains:
+            _, rest = chains[bn]
+            rest_root, rest_tip = Vector(rest[0]), Vector(rest[-1])
+            params["chain_segments"] = len(rest) - 1
         params["rest_root"] = rest_root
         params["rest_tip"] = rest_tip
         if side_sign is None:
@@ -204,10 +210,28 @@ def preview_frame_handler(scene, depsgraph=None):
             points = to_game_axes(points)
         transforms[name] = swing_transform(swing_frame(points), drive * bone_meta[name]["scale"])
 
+    chains = _PREVIEW_CACHE.get("chains", {})
+    chain_states = {}
+    chain_poses = {}
+    for name, (segments, rest) in chains.items():
+        meta = bone_meta[name]
+        lengths = np.linalg.norm(np.diff(rest, axis=0), axis=1)
+        fractions = np.cumsum(lengths) / lengths.sum()
+        drives = np.zeros_like(rest)
+        for i, u in enumerate(fractions, 1):
+            drives[i] = meta["plugin"].apply_preview_vertex_displacement(
+                float(u), meta["b_st"], meta["params"],
+            )
+        if meta["plugin"].scale_authored_chain_drive:
+            drives *= meta["strength"]
+        posed, rotations = pose_chain(rest, drives)
+        chain_states[name] = posed, rotations
+        chain_poses.update(zip(segments, zip(posed, rotations)))
+
     pose_snapshot = _PREVIEW_CACHE.get("pose_snapshot")
     if pose_snapshot is not None:
         try:
-            update_pose(pose_snapshot, transforms, is_gimi)
+            update_pose(pose_snapshot, transforms, is_gimi, chain_poses)
         except ReferenceError:
             restore_pose(_PREVIEW_CACHE.pop("pose_snapshot"))
 
@@ -244,6 +268,18 @@ def preview_frame_handler(scene, depsgraph=None):
             else:
                 disp_vectors[bn] = right_vec * disp_local.x + fwd_vec * disp_local.y + up_vec * disp_local.z
 
+        chain_offset = None
+        if odata["chain_bindings"]:
+            chain_offset = np.zeros((len(base_coords), 3), dtype=np.float64)
+            chain_weight = np.zeros(len(base_coords), dtype=np.float64)
+            for name, (indices, points, binding, weights) in odata["chain_bindings"].items():
+                posed, rotations = chain_states[name]
+                normalized = np.clip(weights / bone_meta[name]["peak_w"], 0, 1)
+                chain_offset[indices] += deform_chain(points, binding, posed, rotations, normalized)
+                chain_weight[indices] += normalized
+            chain_offset /= np.maximum(1, chain_weight[:, None])
+            chain_offset = chain_offset @ np.asarray(world_to_local).T
+
         rotated = _rotated_preview_positions(
             obj, active_indices, base_coords, weights_by_bone, transforms, is_gimi,
         ) if transforms and len(active_indices) else None
@@ -251,7 +287,7 @@ def preview_frame_handler(scene, depsgraph=None):
             base_co = Vector(rotated[offset]) if rotated is not None else base_coords[i]
             total_disp = Vector((0.0, 0.0, 0.0))
             for bn in active_bones:
-                if bn in transforms:
+                if bn in transforms or (bn in chains and not odata["rigid_flags"][i]):
                     continue
                 w_arr = weights_by_bone.get(bn)
                 if not w_arr:
@@ -260,7 +296,12 @@ def preview_frame_handler(scene, depsgraph=None):
                 if w <= 1e-4:
                     continue
                 meta = bone_meta[bn]
-                if meta["is_chain"]:
+                if bn in chains:
+                    drive = meta["plugin"].apply_preview_vertex_displacement(
+                        min(1.0, w / meta["peak_w"]), meta["b_st"], meta["params"],
+                    )
+                    total_disp += world_to_local @ drive
+                elif meta["is_chain"]:
                     u_raw = min(1.0, w / meta["peak_w"])
                     total_disp += meta["plugin"].apply_preview_vertex_displacement(
                         u_raw,
@@ -277,6 +318,8 @@ def preview_frame_handler(scene, depsgraph=None):
             if d_len > max_disp and d_len > 1e-5:
                 total_disp = (total_disp / d_len) * max_disp
 
+            if chain_offset is not None:
+                total_disp += Vector(chain_offset[i])
             sk.data[i].co = base_co + total_disp
 
 
@@ -314,6 +357,7 @@ def stop_physics_preview(context):
     _PREVIEW_CACHE["objects_data"] = []
     _PREVIEW_CACHE["active_bones"] = []
     _PREVIEW_CACHE.pop("morph_frames", None)
+    _PREVIEW_CACHE.pop("chains", None)
 
     if hasattr(context, "scene") and hasattr(context.scene, "xxmi_custom_physics_props"):
         context.scene.xxmi_custom_physics_props.is_preview_running = False

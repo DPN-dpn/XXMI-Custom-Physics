@@ -17,7 +17,10 @@ from .hlsl import SIMULATE_HAIR_AHOGE_HLSL, APPLY_HAIR_AHOGE_HLSL
 @register_bone_plugin
 class HairAhogeBonePlugin(BoneTypePlugin):
     type_id = "HAIR_AHOGE"
-    label = "바보털 본 (안테나·더듬이)"
+    label = "헤어 본"
+    family_id = "HAIR"
+    preset_id = "AHOGE"
+    preset_label = "바보털"
     description = "정수리 위나 바깥으로 솟아 하단 줄기는 버티고 끝단이 통통 튀는 바보털/더듬이 전용 물리 본입니다"
     icon = "SOLO_ON"
     short_tag = "바보털"
@@ -26,6 +29,7 @@ class HairAhogeBonePlugin(BoneTypePlugin):
     physics_box_title = "바보털 안테나 물리 파라미터"
 
     shader_type_id = 5
+    follows_authored_chain = True
     is_chain = True
     weight_input_fields = ("stiffness", "hair_root_pin")
     is_morph_shell = False
@@ -34,7 +38,6 @@ class HairAhogeBonePlugin(BoneTypePlugin):
     boundary_taper_max_delta = 0.10
     boundary_taper_passes = 4
     ib_taper_max_diff = 0.14
-    requires_custom_blend_remapping = True
     requires_head_tracking = True
     preview_max_disp_scale = 0.45
     ingame_max_disp_scale = 0.75
@@ -345,7 +348,7 @@ class HairAhogeBonePlugin(BoneTypePlugin):
         )
 
     @classmethod
-    def pack_shader_motion_config(cls, params) -> tuple:
+    def pack_shader_motion_config(cls, params) -> dict:
         c_segs = max(1, min(8, int(params.get("chain_segments", 2))))
         sp = max(0.2, float(params.get("hair_tension", params.get("speed", 1.65))))
         drag_v = max(0.1, float(params.get("hair_drag", params.get("damping", 0.42))))
@@ -362,7 +365,11 @@ class HairAhogeBonePlugin(BoneTypePlugin):
         whip_extra = whip_v
         inertia_scale = ine
         idle_scale = idl
-        return stiff_k, damp_c, speed_c, whip_extra, inertia_scale, idle_scale
+        return {
+            "stiff_k": stiff_k, "damp_c": damp_c, "inertia": inertia_scale,
+            "idle": idle_scale, "speed": speed_c, "whip": whip_extra,
+            "gravity": 0.0, "head_cancel": 0.0,
+        }
 
     @classmethod
     def pack_shader_vertex_params(cls, params) -> tuple:

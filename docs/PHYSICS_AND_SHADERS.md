@@ -1,113 +1,38 @@
-# 3. 물리 시뮬레이션 및 HLSL 셰이더 (PHYSICS_AND_SHADERS.md)
+# 물리 시뮬레이션과 셰이더
 
-이 문서는 블렌더 뷰포트 프리뷰 엔진(`source/simulation/engine.py`)과 인게임 3DMigoto Compute Shader(`source/injector/zzmi.py`, `srmi.py`)의 물리 적분 수식, 상태 버퍼 구조 및 셰이더 아키텍처를 설명합니다.
+## 게임별 추적과 실행 단계
 
----
+| 런타임 | Track | Motion | Deform |
+| --- | --- | --- | --- |
+| ZZMI | 스키닝된 정점으로 위치·방향을 추정하고, 드로우의 `vs-cb1`에서 검증된 형식의 오브젝트 변환을 추가로 읽음 | 오브젝트 움직임과 본별 앵커 변위를 사용해 물리 상태 갱신 | 모핑 뿌리 회전·헤어 체인 변형 |
+| SRMI | 스키닝된 정점으로 위치·방향 추정 | 본별 앵커 움직임 및 추적값으로 물리 상태 갱신 | 모핑 뿌리 회전·헤어 체인 변형 |
+| GIMI | 오브젝트 변환과 앵커 정점으로 월드 프레임 계산 | 별도 API를 통해 물리 상태 갱신 | 가슴 모핑의 뿌리 회전 |
 
-## ⚙️ 1. 4-Substep Symplectic Euler ODE 적분기
+ZZMI와 SRMI의 추적기는 유효한 샘플이 없는 경우 본별 앵커 입력으로 이어갑니다. ZZMI의 직접 추적은 행렬과 역행렬을 검사하고 프레임 사이 큰 불연속을 거릅니다. 세스에서는 정지 상태의 카메라 회전과 캐릭터 이동 반응이 구분되는 것을 확인했습니다. SRMI는 오브젝트 버퍼를 직접 읽지 않습니다.
 
-블렌더 프리뷰와 인게임 모션의 괴리를 없애기 위해, 양쪽 모두 **4단계 세부 스텝(4-Substep) 심플렉틱 오일러 적분**과 완전히 동일한 물리 방정식을 사용합니다.
+## 스프링 상태
 
-### 미분 방정식 (감쇠 조화 진동자 + 관성 가속도)
-$$m \ddot{\mathbf{x}} + c \dot{\mathbf{x}} + k \mathbf{x} = \mathbf{F}_{\text{inertial}} + \mathbf{F}_{\text{gravity}} + \mathbf{F}_{\text{breath}}$$
+ZZMI와 SRMI는 본마다 앵커와 상태 버퍼 범위를 둡니다. 물리 파라미터는 본 플러그인이 포장합니다. 가슴은 탄성·호흡 입력을 사용하고, 힙은 축별 강성과 변위 범위를 적용합니다. 헤어 플러그인은 유형별로 여러 지점의 변위와 속도를 적분합니다.
 
-- 고유 각진동수: $\omega = 2\pi \times \text{frequency}$
-- 스프링 상수 (단위 질량당): $k = \omega^2$
-- 감쇠비 및 감쇠 계수:
-  $$\zeta = \text{damping} \times 0.55$$
-  $$c = 2.0 \times \omega \times \zeta$$
-- 관성 질량 가속도 스케일:
-  $$\mathbf{a}_{\text{inertial}} = -12.0 \times \text{inertia} \times \mathbf{a}_{\text{root}}$$
-- 최대 변위 한계 (Soft Clamping):
-  $$d_{\text{max}} = 0.035 \times \text{max\_strength} \quad (\text{단위: 미터})$$
+모핑과 헤어의 스프링은 프레임을 네 개의 서브스텝으로 나눠 적분합니다. 스프링 힘은 외부 자극, 복원력, 감쇠로 구성하며 플러그인별 속도와 변위 제한을 적용합니다. SRMI는 상태 쓰기와 메시 변형을 별도 디스패치로 실행합니다. GIMI는 자체 모션 버퍼와 셰이더를 사용합니다.
 
-### 수치 적분 알고리즘 (Substep = 4)
-프레임 타임 $\Delta t$를 $N=4$로 분할하여 $dt = \Delta t / 4$:
-```text
-for step in range(4):
-    1. 스프링 복원력 및 외력 계산:
-       acc = -k * disp - c * vel + a_inertial + a_gravity + a_breath
-    2. 속도 갱신 (Symplectic Euler):
-       vel = vel + acc * dt
-    3. 변위 갱신:
-       disp = disp + vel * dt
-    4. 변위 한계 클램프 (구형 바운딩 박스):
-       if ||disp|| > d_max:
-           disp = normalize(disp) * d_max
-           vel = vel - dot(vel, normal) * normal  (벽면 충돌 반사 방지)
-```
+## 모핑 뿌리 회전
 
----
+뿌리, 본 방향과 길이는 Blender의 휴지 본에서 가져옵니다. 스프링 변위에서 본 방향 성분을 뺀 뒤 회전 방향을 계산합니다. 각 본의 회전과 뿌리 기준 이동을 이중 쿼터니언으로 표현하고 웨이트와 함께 합성합니다. 같은 단일 본이 적용되면 뿌리 중심으로 회전하므로 각 정점의 뿌리까지 거리가 보존됩니다. 여러 본이 겹치는 곳은 회전을 혼합합니다. 뿌리 데이터가 없는 기존 내보내기를 위한 변위 경로도 런타임에 남아 있습니다.
 
-## ⚓ 2. 독립 신체 루트 앵커 (Independent Root Anchors)
+## 헤어 체인
 
-각 물리 본($\text{Bone}_0, \text{Bone}_1, \dots, \text{Bone}_{N-1}$)은 절대로 임의의 공통 중심점을 공유하지 않으며, **자신만의 고유한 독립 신체 정점 앵커(`root_indices`)**를 추적합니다:
-- 본의 헤드 위치 $\mathbf{H}_i$에 가장 가까우면서,
-- 물리 가중치가 전혀 없는 순수 신체 정점 ($w_{\text{sum}} < 0.01$)을 탐색하여 앵커 인덱스로 지정합니다.
-- 인게임에서 캐릭터가 달리거나 회전할 때, 각 본의 루트 정점 변위로부터 개별 국소 가속도($\mathbf{a}_{\text{root}, i}$)를 계산하므로 **좌우 가슴이나 트윈테일 헤어가 몸체 회전(Yaw)과 롤(Roll)에 따라 차동 관성 모션**을 보입니다.
+휴지 체인은 실제 Blender 리그의 연결된 본에서 읽습니다. 갈래형·와이드·바보털은 최대 8마디를 지원하고, 롤빵은 한 본으로 움직입니다.
 
----
+1. 체인 호 길이를 기준으로 유형별 스프링 변위를 마디 끝에 샘플링합니다.
+2. 마디 방향에 수직인 변위와 회전 제한을 적용하고, 앞 마디의 끝에서 원래 길이만큼 다음 마디를 이어갑니다.
+3. 정점은 가장 가까운 휴지 마디에 대응합니다. 이동한 마디 위의 위치와 관절에서 보간된 회전으로 정점을 계산한 다음 웨이트를 적용합니다.
+4. 강체로 등록된 헤어 장식은 정점마다 다른 마디 회전을 사용하지 않고 같은 웨이트에 대한 변위를 공유합니다.
 
-## 💾 3. 런타임 물리 상태 버퍼 (`CustomPhysicsState.buf`)
+## Blender 프리뷰와 좌표계
 
-인게임 3DMigoto 셰이더가 프레임 간 연속된 물리 상태를 보존하기 위해 사용하는 GPU RWStructuredBuffer 바이너리 레이아웃입니다:
-- **크기**: $N_{\text{bones}} \times 3 \times 16 \text{ 바이트}$ ($1\text{본당 } 48\text{바이트}$)
+Blender는 같은 등록 영역, 본 뿌리·체인 형태와 변형 계산을 사용합니다. 프리뷰는 임시 쉐이프 키로 메쉬를 변형하고 분리된 표시용 리그에 회전을 표시합니다. 중지 시 쉐이프 키와 표시용 리그를 정리합니다.
 
-```
-[Bone i State Layout] (총 48 Bytes)
-Offset 0x00: float4 pos_disp;   // (x, y, z, 0.0) -> 현재 3D 변위
-Offset 0x10: float4 velocity;   // (vx, vy, vz, 0.0) -> 현재 3D 속도
-Offset 0x20: float4 anchor_prev;// (x, y, z, 0.0) -> 이전 프레임 루트 앵커 좌표
-```
+프리뷰 입력은 Blender에서 만든 시뮬레이션 자극이며, 게임은 실제 앵커 움직임과 런타임 입력을 수신합니다. 카메라, 드로우 순서, 관성 자극에 따른 프레임별 일치는 인게임에서 별도로 확인합니다. ZZMI·SRMI는 메쉬와 Position 버퍼 정합에서 얻은 변환으로 리그 좌표를 내보냅니다. GIMI는 Blender `(x, y, z)`를 게임 `(x, z, -y)`로 바꿉니다.
 
----
-
-## ⚡ 4. 2-Pass HLSL Compute Shader 아키텍처
-
-인게임 주입 시 3DMigoto 환경에 맞춰 2개의 패스로 분리된 고성능 HLSL Compute Shader를 실행합니다:
-
-```mermaid
-sequenceDiagram
-    participant Game as 바닐라 게임 버텍스 파이프라인
-    participant CS1 as Pass 1: Motion CS (CustomPhysicsMotion.hlsl)
-    participant State as CustomPhysicsState.buf (RWBuffer)
-    participant Map as CustomPhysicsMap.buf (Buffer)
-    participant CS2 as Pass 2: Vertex CS (CustomPhysicsVertex.hlsl)
-    participant Out as 렌더링된 메쉬 버퍼 (vb0)
-
-    Game->>CS1: 이전 프레임 위치 및 캐릭터 월드 좌표 전달
-    CS1->>State: 현재 물리 변위(pos_disp) 및 속도(velocity) 4-Substep 적분 갱신
-    CS1-->>State: 새 상태 저장 (48 bytes per bone)
-    State->>CS2: 최종 물리 변위 벡터 바인딩
-    Map->>CS2: 정점별 본 가중치(w0..wN) 및 강체 플래그 바인딩
-    CS2->>Out: Forward Kinematics 회전 행렬 및 선형 블렌드 스키닝(LBS) 변위 적용
-```
-
-### Pass 1: Motion Compute Shader
-- 실행 빈도: 프레임당 1회 (스레드 $N_{\text{bones}}$개 구동)
-- 역할:
-  - 앵커 정점의 프레임 간 변위로부터 캐릭터 이동 속도/가속도 도출
-  - 관성력, 호흡 사인파 변위, 중력 처짐 벡터 합성
-  - 4-Substep Symplectic Euler 수치 적분 수행
-  - `pos_disp`를 `CustomPhysicsState.buf`에 기록
-
-### Pass 2: Vertex Transform Compute Shader
-- 실행 빈도: 캐릭터 드로우콜 직전 (스레드 $N_{\text{vertices}}$개 구동)
-- 역할:
-  - 각 정점의 `CustomPhysicsMap.buf`에서 가중치 $(w_0, w_1, \dots, w_{\text{rigid}})$를 로드
-  - 가중치가 $0.0$인 정점은 조기 반환(`early out`)하여 성능 저하 없음
-  - 다관절 FK 회전 행렬과 선형 변위를 결합하여 정점 좌표($\mathbf{P}_{\text{new}}$)를 계산:
-    $$\mathbf{P}_{\text{new}} = \mathbf{P}_{\text{orig}} + \sum_{i=0}^{N-1} w_i \cdot \mathbf{D}_i$$
-  - `vb0` 정점 버퍼에 최종 변형된 정점을 기록하여 렌더링
-
----
-
-## 🧭 5. 좌표계 변환 규칙 (DirectX vs Blender)
-
-- **Blender**: Z-Up, Right-Handed 계열 ($(X, Y, Z)_{\text{blender}} = (\text{우}, \text{후}, \text{상})$)
-- **DirectX (3DMigoto Buffer)**: Y-Up, Left-Handed 계열 ($(X, Y, Z)_{\text{dx}} = (\text{우}, \text{상}, \text{전})$)
-
-애드온의 `source/injector/operators.py` 및 `source/utils.py`는 `_find_best_transform_for_object()`를 통해 블렌더 메쉬 좌표와 `Position.buf` 간의 축 정렬 행렬(`best_mat`)을 자동 계산합니다:
-- 버퍼 공간 정점 $\mathbf{P}_{\text{buf}}$를 블렌더 월드 공간으로 변환할 때:
-  $$\mathbf{P}_{\text{world}} = \text{best\_mat}^{-1} \cdot \mathbf{P}_{\text{buf}}$$
-- 이 변환을 거친 후 KD-Tree를 질의해야 오차 없이 $1:1$로 정확한 가중치가 전달됩니다.
+[프리뷰 엔진](../source/simulation/engine.py) · [공통 뿌리 회전](../source/core/root_rotation.py) · [공통 체인 변형](../source/core/chain_skinning.py) · [공용 셰이더](../runtime-mods/)

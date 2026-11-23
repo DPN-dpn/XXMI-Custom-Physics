@@ -1,19 +1,28 @@
-# XXMI Custom Physics 공용 런타임
+# 게임별 공용 물리 라이브러리
 
-각 게임의 런타임은 `runtime-mods/<게임>/<Mods에 설치할 폴더>/`에서 관리합니다. 릴리스 ZIP은 게임별로 생성되며 각 ZIP은 해당 게임의 Mods 폴더에 풉니다.
+라이브러리 ZIP을 해당 게임의 `Mods` 폴더에 한 번 풉니다. 같은 게임의 캐릭터 모드는 이 라이브러리를 공유합니다.
 
-| 게임 | Mods 아래 설치 폴더 |
-| --- | --- |
-| ZZMI | `CustomPhysicsLib(ZZMI)` |
-| SRMI | `CustomPhysicsLib(SRMI)` |
-| GIMI | `CustomPhysicsLib(GIMI)` |
+| 게임 | Mods 아래 설치 폴더 | INI 네임스페이스 | GitHub 자산 |
+| --- | --- | --- | --- |
+| ZZMI | `CustomPhysicsLib(ZZMI)` | `XXMIPhysicsZZMIV1` | `XXMI-Custom-Physics-Runtime-ZZMI.zip` |
+| SRMI | `CustomPhysicsLib(SRMI)` | `XXMIPhysicsSRMIV1` | `XXMI-Custom-Physics-Runtime-SRMI.zip` |
+| GIMI | `CustomPhysicsLib(GIMI)` | `CustomPhysicsRuntime` | `XXMI-Custom-Physics-Runtime-GIMI.zip` |
 
-이미 설치했다면 기존 라이브러리 폴더를 새 이름으로 바꾸거나 교체해 게임별로 하나만 유지합니다. 캐릭터 모드의 INI 네임스페이스는 동일하므로 폴더 이름만 변경할 때는 재주입이 필요 없습니다.
+기존 설치 폴더가 있다면 새 이름으로 바꾸거나 교체해 게임별로 한 사본만 유지합니다. 이름만 바꿀 때는 네임스페이스가 같아 캐릭터 모드를 재주입할 필요가 없습니다. 새 모핑 프레임이나 헤어 마디 데이터가 필요한 경우 애드온과 라이브러리를 갱신하고 캐릭터 모드를 다시 주입합니다.
 
-ZZMI와 SRMI의 V1 런타임은 캐릭터 INI가 바인딩한 설정, 웨이트, 상태 버퍼를 사용합니다. ZZMI와 SRMI의 라이브러리는 Blender에서 `blender --background --python-exit-code 1 --python scripts/build_runtimes.py`로 재생성합니다. 설정 버퍼의 호환성이 바뀌면 런타임 네임스페이스와 해당 게임의 주입 코드를 함께 갱신합니다.
+## 실행 파일
 
-ZZMI와 SRMI의 `Track.hlsl`은 물리 웨이트가 없는 스키닝 정점 세 개로 기준 위치와 방향을 계산합니다. `Motion.hlsl`은 이 움직임에서 추정한 이동·회전 성분을 완화하면서 각 본의 앵커 변위를 유지합니다. 유효한 추적값이 없으면 앵커 변위만 사용합니다. 이 기능을 적용하려면 라이브러리를 갱신하고 캐릭터 모드를 다시 주입합니다.
+각 폴더의 `Runtime.ini`가 `Track.hlsl`, `Motion.hlsl`, `Deform.hlsl`을 참조합니다. Track이 입력을 잡고 Motion이 상태를 갱신한 뒤 Deform이 캐릭터 모드에서 내보낸 웨이트와 본 데이터를 적용합니다.
 
-ZZMI는 추가로 드로우의 `vs-cb1`에서 오브젝트 변환과 역변환을 검사하고, 유효한 매트릭스가 연속해서 잡힐 때만 오브젝트 이동·회전 성분을 더합니다. 이 레이아웃은 세스의 Frame Analysis에서 확인했습니다.
+ZZMI·SRMI는 모핑 뿌리 회전과 헤어 체인을 지원합니다. ZZMI는 호환되는 드로우 상수 버퍼에서 오브젝트 변환을 추가로 읽습니다. GIMI 라이브러리는 제공받은 `Custom-Physics-Mod-v1.0.25.zip`의 실행 파일을 사용하며, API 1과 기능 수준 5를 제공합니다. 현재 GIMI 애드온 내보내기에는 가슴 모핑이 연결되어 있습니다.
 
-GIMI 런타임은 프로젝트에 제공된 `Custom-Physics-Mod-v1.0.25.zip`의 `Runtime.ini`와 셰이더 세 개로 구성됩니다. API 1 및 기능 수준 5를 제공하며, `Track.hlsl`은 캐릭터의 실시간 움직임을 추적합니다.
+## 개발 및 배포
+
+ZZMI·SRMI 생성 소스를 수정했으면 저장소 루트에서 라이브러리를 다시 생성합니다.
+
+```sh
+blender --background --factory-startup --python-exit-code 1 --python scripts/build_runtimes.py
+python scripts/package_release.py build/release
+```
+
+패키징 스크립트는 Blender 애드온 ZIP과 게임별 라이브러리 ZIP을 따로 만듭니다. GitHub 릴리스를 게시하면 Actions가 해당 태그의 파일을 패키징해 같은 릴리스에 첨부합니다. 다운로드 버튼은 최신 릴리스의 해당 게임 ZIP을 브라우저로 엽니다. [생성 스크립트](../scripts/build_runtimes.py) · [릴리즈 워크플로](../.github/workflows/release-assets.yml)

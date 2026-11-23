@@ -1,7 +1,7 @@
 """Display the same swing used by the mesh preview on the physics rig."""
 
 import bpy
-from mathutils import Quaternion
+from mathutils import Quaternion, Vector
 
 
 def capture_pose(context, source_rig, names):
@@ -35,9 +35,10 @@ def capture_pose(context, source_rig, names):
     return rig, source_rig, snapshots, hidden
 
 
-def update_pose(snapshot, transforms, game_axes):
+def update_pose(snapshot, transforms, game_axes, chain_poses):
     rig, _, snapshots, _ = snapshot
-    world_basis = rig.matrix_world.to_3x3()
+    world_matrix = rig.matrix_world
+    world_basis = world_matrix.to_3x3()
     world_to_rig = world_basis.inverted_safe()
     pose_matrices = {}
 
@@ -52,7 +53,13 @@ def update_pose(snapshot, transforms, game_axes):
             parent_args = dict(parent_matrix=pose_matrix(parent), parent_matrix_local=parent.bone.matrix_local)
 
         transform = transforms.get(bone.name)
-        if transform is None:
+        if bone.name in chain_poses:
+            head, (x, y, z, w) = chain_poses[bone.name]
+            rotation = world_to_rig @ Quaternion((w, x, y, z)).to_matrix() @ world_basis
+            target = rotation.to_4x4() @ rest
+            target.translation = world_matrix.inverted_safe() @ Vector(head)
+            bone.matrix_basis = bone.bone.convert_local_to_pose(target, rest, invert=True, **parent_args)
+        elif transform is None:
             target = bone.bone.convert_local_to_pose(basis, rest, **parent_args)
         else:
             x, y, z, w = transform[0]
@@ -64,7 +71,7 @@ def update_pose(snapshot, transforms, game_axes):
         pose_matrices[bone.name] = target
         return target
 
-    for name in transforms:
+    for name in (*transforms, *chain_poses):
         bone = rig.pose.bones.get(name)
         if bone is not None:
             pose_matrix(bone)

@@ -15,8 +15,11 @@ from .hlsl import SIMULATE_BUST_HLSL, APPLY_BUST_HLSL
 @register_bone_plugin
 class BustMorphBonePlugin(BoneTypePlugin):
     type_id = "MORPH"
-    label = "바스트 모핑 본 (가슴)"
-    description = "가슴 등 전방 볼륨 파츠에 3D 탄성과 호흡 모션을 부여하는 모핑 본입니다"
+    label = "모핑 본"
+    family_id = "MORPH"
+    preset_id = "BUST"
+    preset_label = "가슴"
+    description = "리그의 뿌리를 중심으로 파츠를 회전시키는 물리 본입니다"
     icon = "SPHERE"
     short_tag = "바스트"
     default_prefix = "바스트 본"

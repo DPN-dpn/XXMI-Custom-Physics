@@ -5,6 +5,67 @@ from .bone.types import get_bone_type_enum_items, get_bone_plugin, get_all_bone_
 BONE_TYPE_ITEMS = get_bone_type_enum_items()
 
 
+def _bone_family_id(type_id):
+    return get_bone_plugin(type_id).family_id or type_id
+
+
+_FAMILY_DEFAULTS = {}
+BONE_FAMILY_ITEMS = []
+for type_id, label, description, icon, value in sorted(
+    BONE_TYPE_ITEMS, key=lambda item: get_bone_plugin(item[0]).shader_type_id
+):
+    family = _bone_family_id(type_id)
+    if family not in _FAMILY_DEFAULTS:
+        _FAMILY_DEFAULTS[family] = type_id
+        BONE_FAMILY_ITEMS.append((family, label, description, icon, value))
+_FAMILY_BY_VALUE = {item[4]: item[0] for item in BONE_FAMILY_ITEMS}
+_FAMILY_VALUES = {name: value for value, name in _FAMILY_BY_VALUE.items()}
+
+
+def _get_bone_family(owner):
+    return _FAMILY_VALUES[_bone_family_id(owner.bone_type)]
+
+
+def _set_bone_family(owner, value):
+    family = _FAMILY_BY_VALUE[value]
+    if family != _bone_family_id(owner.bone_type):
+        owner.bone_type = _FAMILY_DEFAULTS[family]
+
+
+def _bone_family_property():
+    # Keep the original persisted enum values so old .blend slots retain their behavior.
+    return bpy.props.EnumProperty(
+        name="본 종류", items=BONE_FAMILY_ITEMS, get=_get_bone_family, set=_set_bone_family,
+        options={'SKIP_SAVE'},
+    )
+
+
+def _preset_property(family, label):
+    presets = {
+        value: get_bone_plugin(type_id)
+        for type_id, _, _, _, value in BONE_TYPE_ITEMS
+        if get_bone_plugin(type_id).family_id == family
+    }
+    ordered = sorted(presets.items(), key=lambda entry: entry[1].shader_type_id)
+    items = [
+        (plugin.preset_id, plugin.preset_label, plugin.description, plugin.icon, value)
+        for value, plugin in ordered
+    ]
+    values_by_type = {plugin.type_id: value for value, plugin in ordered}
+
+    def get(owner):
+        return values_by_type.get(owner.bone_type, values_by_type[_FAMILY_DEFAULTS[family]])
+
+    def set(owner, value):
+        selected = presets[value].type_id
+        if owner.bone_type != selected:
+            owner.bone_type = selected
+
+    return bpy.props.EnumProperty(
+        name=label, items=items, get=get, set=set, options={'SKIP_SAVE'},
+    )
+
+
 def on_bone_item_name_update(self, context):
     try:
         from .bone.data import handle_bone_item_rename
@@ -73,7 +134,16 @@ class XXMI_PG_bone_item(bpy.types.PropertyGroup):
         name="본 종류",
         items=BONE_TYPE_ITEMS,
         default='MORPH',
-        update=on_bone_item_type_update
+        update=on_bone_item_type_update,
+        options={'HIDDEN'},
+    )
+    bone_family: _bone_family_property()
+    morph_preset: _preset_property("MORPH", "모핑 프리셋")
+    hair_preset: _preset_property("HAIR", "헤어 프리셋")
+    preserve_native_skinning: bpy.props.BoolProperty(
+        name="바닐라 웨이트 영향",
+        description="켜면 기존 스키닝에 물리를 더합니다. 끄면 커스텀 물리가 켜진 동안 이 슬롯의 정점이 뿌리 지지 본을 따라갑니다",
+        default=True,
     )
     # JSON 인코딩 문자열: {"오브젝트이름": [정점인덱스, ...], ...}
     data_json: bpy.props.StringProperty(
@@ -255,8 +325,12 @@ class XXMI_PG_custom_physics_props(bpy.types.PropertyGroup):
         name="본 종류",
         description="새로 생성할 물리 본의 종류입니다",
         items=BONE_TYPE_ITEMS,
-        default='MORPH'
+        default='MORPH',
+        options={'HIDDEN'},
     )
+    bone_family: _bone_family_property()
+    morph_preset: _preset_property("MORPH", "모핑 프리셋")
+    hair_preset: _preset_property("HAIR", "헤어 프리셋")
     chain_segments: bpy.props.IntProperty(
         name="마디(관절) 수",
         description="새로 생성할 헤어 본의 마디(관절) 개수입니다 (1~8, 기본값: 3)",

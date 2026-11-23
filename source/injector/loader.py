@@ -52,23 +52,33 @@ def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
             if bone_items_data and hasattr(props, "bone_items"):
                 props.bone_items.clear()
                 from ..bone.data import set_bone_data
+                from ..core import get_all_bone_plugins, get_bone_plugin, has_bone_plugin
+
+                preset_types = {
+                    (plugin.family_id, plugin.preset_id): plugin.type_id
+                    for plugin in get_all_bone_plugins()
+                    if plugin.family_id and plugin.preset_id
+                }
                 for bd in bone_items_data:
                     it = props.bone_items.add()
                     bname_val = str(bd.get("name", "바스트 본"))
                     it.name = bname_val
                     it.prev_name = bname_val
                     raw_btype = str(bd.get("bone_type", "MORPH"))
-                    if raw_btype == "MORPH" and bname_val in bones_data:
+                    family = get_bone_plugin(raw_btype).family_id if has_bone_plugin(raw_btype) else None
+                    preset_type = preset_types.get((family, str(bd.get(f"{family.lower()}_preset")))) if family else None
+                    if preset_type:
+                        raw_btype = preset_type
+                    elif raw_btype == "MORPH" and bname_val in bones_data:
                         b_meta = bones_data[bname_val]
                         bh = b_meta.get("head")
                         bt = b_meta.get("tail")
                         if bh and bt and len(bh) >= 2 and len(bt) >= 2 and (float(bt[1]) - float(bh[1])) > 0.005:
-                            from ..core import has_bone_plugin
                             if has_bone_plugin("HIP_MORPH"):
                                 raw_btype = "HIP_MORPH"
                     it.bone_type = raw_btype
-                    from ..core import get_bone_plugin
                     get_bone_plugin(raw_btype).deserialize_item(it, bd)
+                    it.preserve_native_skinning = bool(bd.get("preserve_native_skinning", True))
                     it.peak_weight = float(bd.get("peak_weight", getattr(props, "peak_weight", 0.40)))
                     it.falloff_power = float(bd.get("falloff_power", getattr(props, "falloff_power", 1.0)))
                     it.smooth_iterations = int(bd.get("smooth_iterations", 2))

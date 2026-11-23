@@ -1,14 +1,17 @@
 import os
 from ..bone.data import get_bone_params
 from .ini_parser import _clean_injected_lines, backup_ini_file
+from .native_skinning import skinning_override_lines, skinning_resource_sections
 from .shared_runtime import (
     ACTOR_MOTION_HLSL,
+    CHAIN_SKINNING_HLSL,
     DEFORM_GROUPS,
     DEFORM_THREADS,
     MORPH_SWING_HLSL,
     ShaderConfig,
     actor_tracking_ini,
     available,
+    chain_frames_resource,
     morph_frames_resource,
     rest_positions,
     rounded_bone_configs,
@@ -17,7 +20,7 @@ from .shared_runtime import (
 )
 
 
-def export_vertex_physics_config_srmi(export_dir, idx, vertex_count, props, peak_weight=1.0, root_indices=None, rest_roots=None, rest_tips=None):
+def export_vertex_physics_config_srmi(export_dir, idx, vertex_count, props, peak_weight=1.0, root_indices=None, rest_roots=None, rest_tips=None, chain_counts=None):
     """
     SRMI 물리 설정을 저장하거나 런타임 모션 및 변형 셰이더를 생성합니다.
     """
@@ -42,6 +45,8 @@ def export_vertex_physics_config_srmi(export_dir, idx, vertex_count, props, peak
     for b_idx in range(num_bones):
         b_name = active_bones[b_idx] if b_idx < len(active_bones) else f"Bone_{b_idx}"
         params = get_bone_params(props, b_name)
+        if chain_counts and b_name in chain_counts:
+            params["chain_segments"] = chain_counts[b_name]
         btype_str = params.get("bone_type", "MORPH")
         plugin = get_bone_plugin(btype_str)
         btype_id = plugin.resolve_shader_type_id(params)
@@ -214,11 +219,16 @@ void UpdateMotion() {{
 
 {MORPH_SWING_HLSL}
 
+{CHAIN_SKINNING_HLSL}
+
 void DeformVertex(uint i) {{
     Vertex v = BaseMesh[i];
     uint weight_offset = i * (NUM_BONES + 1);
+    bool rigid = Weights[weight_offset + NUM_BONES] >= 0.5;
 
     float3 total_disp = float3(0.0, 0.0, 0.0);
+    float3 chain_disp = 0;
+    float chain_weight = 0;
     float sum_w = 0.0;
     bool has_frames = HasMorphFrames(NUM_BONES);
     float4 morph_real = float4(0, 0, 0, 1);
@@ -227,7 +237,11 @@ void DeformVertex(uint i) {{
     for (uint b = 0; b < NUM_BONES; b++) {{
         float w = Weights[weight_offset + b];
         if (w > 0.0001) {{
-            if (has_frames && MorphFrames[1 + b * 2].w > 1e-5) {{
+            uint chain_count = ChainSegmentCount(b, NUM_BONES);
+            if (chain_count > 0 && !rigid) {{
+                chain_disp += SkinAuthoredChain(b, chain_count, w, v.position);
+                chain_weight += saturate(w / PEAK_WEIGHT(b));
+            }} else if (has_frames && MorphFrames[1 + b * 2].w > 1e-5) {{
                 BlendMorphSwing(b, w, ApplyBoneDisplacement(b, 1.0, v.position), morph_real, morph_dual);
             }} else {{
                 total_disp += ApplyBoneDisplacement(b, w, v.position);
@@ -243,9 +257,10 @@ void DeformVertex(uint i) {{
             total_disp = (total_disp / d_len) * MAX_DISP;
         }}
 
+        total_disp += chain_disp / max(1.0, chain_weight);
         v.position += total_disp;
 
-        if (Weights[weight_offset + NUM_BONES] < 0.5) {{
+        if (!rigid) {{
             v.normal = normalize(v.normal + total_disp * 2.5);
         }}
     }}
@@ -268,7 +283,7 @@ void main(uint3 threadID : SV_DispatchThreadID) {{
     return motion, deform
 
 
-def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_bones=1, *, has_morph_frames=False):
+def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_bones=1, *, has_morph_frames=False, has_chain_frames=False, skinning_bindings=None):
     """
     SRMI .ini 파일에 커스텀 물리 셰이더 및 리소스 주입 (N-Bone 지원)
     """
@@ -279,6 +294,7 @@ def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_b
         raw_lines = f.readlines()
 
     clean_lines, _ = _clean_injected_lines(raw_lines)
+    skinning_bindings = skinning_bindings or {}
     toggle_key = getattr(props, "debug_toggle_key", "h").strip() or "h"
 
     breast_entries = [e for e in matched_buffers if e[4]]
@@ -314,6 +330,11 @@ def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_b
             current_sec = l_strip[1:-1].strip()
             motion_injected = False
             out_lines.append(line)
+            continue
+
+        replacement = skinning_override_lines(skinning_bindings, (current_sec or "").lower(), line, physics_guard)
+        if replacement is not None:
+            out_lines.extend(replacement)
             continue
 
         # 1. Blend 섹션 (DRAW_TYPE == 8 내부의 Resource\\SRMI\\PositionBuffer 교체)
@@ -408,7 +429,9 @@ cs-t55 = ref ResourcePhysicsConfig_{idx}
 {actor_tracking_ini("SRMI", master_idx)}
 {run_shader("SRMI", "Motion")}
 {f"cs-t57 = ref ResourcePhysicsMorphFrames_{idx}" if has_morph_frames else "cs-t57 = null"}
+{f"cs-t58 = ref ResourcePhysicsChainFrames_{idx}" if has_chain_frames else "cs-t58 = null"}
 {run_shader("SRMI", "Deform")}
+cs-t58 = null
 cs-t57 = null
 cs-t55 = null
 cs-u5 = null
@@ -417,7 +440,7 @@ cs-t50 = null
 cs-t52 = null
 cs-t53 = null
 
-{shader_resources(f"ResourcePhysicsConfig_{idx}", f"CustomPhysicsConfig_{idx}")}{morph_frames_resource(idx) if has_morph_frames else ""}[ResourcePhysicsAnimated_{idx}]
+{shader_resources(f"ResourcePhysicsConfig_{idx}", f"CustomPhysicsConfig_{idx}")}{morph_frames_resource(idx) if has_morph_frames else ""}{chain_frames_resource(idx) if has_chain_frames else ""}[ResourcePhysicsAnimated_{idx}]
 type = RWStructuredBuffer
 stride = 40
 filename = {buf_filename}
@@ -429,6 +452,7 @@ filename = CustomPhysics/CustomPhysicsMap_{idx}.buf
 
 """
 
+    footer += skinning_resource_sections(skinning_bindings)
     footer += "; [XXMI-PHYSICS-END]\n"
     out_lines.append(footer)
 

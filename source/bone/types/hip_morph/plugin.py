@@ -15,7 +15,10 @@ from .hlsl import SIMULATE_HIP_HLSL, APPLY_HIP_HLSL
 @register_bone_plugin
 class HipMorphBonePlugin(BoneTypePlugin):
     type_id = "HIP_MORPH"
-    label = "힙 모핑 본 (엉덩이)"
+    label = "모핑 본"
+    family_id = "MORPH"
+    preset_id = "HIP"
+    preset_label = "힙"
     description = "엉덩이·골반 파츠에 보행/점프 시 절제되고 탱탱한 체적 보존 리프트 탄성을 부여하는 모핑 본입니다"
     icon = "SURFACE_NSPHERE"
     short_tag = "힙모핑"

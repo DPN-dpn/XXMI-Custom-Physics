@@ -18,7 +18,10 @@ from .operators import OPERATOR_CLASSES as _STRAND_OPERATORS
 @register_bone_plugin
 class HairStrandBonePlugin(BoneTypePlugin):
     type_id = "HAIR_STRAND"
-    label = "갈래형 헤어 본 (가닥/테일)"
+    label = "헤어 본"
+    family_id = "HAIR"
+    preset_id = "STRAND"
+    preset_label = "갈래형"
     description = "포니테일, 트윈테일 등 독립된 갈래(가닥) 형태의 헤어에 다관절 체인 물리를 부여합니다"
     icon = "CURVE_PATH"
     short_tag = "갈래헤어"
@@ -27,6 +30,8 @@ class HairStrandBonePlugin(BoneTypePlugin):
     physics_box_title = "헤어 다관절 물리 파라미터"
 
     shader_type_id = 2
+    follows_authored_chain = True
+    scale_authored_chain_drive = True
     is_chain = True
     weight_input_fields = ("stiffness", "hair_root_pin")
     is_morph_shell = False
@@ -36,7 +41,6 @@ class HairStrandBonePlugin(BoneTypePlugin):
     boundary_taper_max_delta = 0.10
     boundary_taper_passes = 4
     ib_taper_max_diff = 0.14
-    requires_custom_blend_remapping = True
     requires_head_tracking = True
     preview_max_disp_scale = 0.45
     ingame_max_disp_scale = 0.75

@@ -27,6 +27,11 @@ class BoneTypePlugin:
     is_chain: bool = False          # 다관절 체인(.001, .002...) 생성 여부
     preview_uses_shader_coordinates: bool = False
     supports_root_rotation: bool = False
+    family_id = None
+    preset_id = None
+    preset_label = None
+    follows_authored_chain: bool = False
+    scale_authored_chain_drive: bool = False
     gimi_runtime_kind = None
     weight_input_fields = ()
     is_morph_shell: bool = False    # 다층 쉘 방사형 비침투 배리어(속살-겉옷) 적용 대상 여부

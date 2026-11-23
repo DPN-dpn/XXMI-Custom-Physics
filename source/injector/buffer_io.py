@@ -216,6 +216,10 @@ def build_physics_config(props):
             extra = plugin.serialize_item(it)
             if extra:
                 entry.update(extra)
+            if plugin.follows_authored_chain:
+                entry["preserve_native_skinning"] = bool(it.preserve_native_skinning)
+            if plugin.family_id and plugin.preset_id:
+                entry[f"{plugin.family_id.lower()}_preset"] = plugin.preset_id
             bone_items_list.append(entry)
 
     rigid_items_list = []

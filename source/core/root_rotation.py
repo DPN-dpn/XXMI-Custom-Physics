@@ -55,10 +55,16 @@ def blend_transforms(weights, transforms):
     return real, dual
 
 
+def rotate_vectors(vectors, real):
+    return vectors + 2 * np.cross(
+        real[..., :3], np.cross(real[..., :3], vectors) + real[..., 3, None] * vectors,
+    )
+
+
 def deform_positions(positions, weights, transforms):
     positions = np.asarray(positions, dtype=np.float64)
     real, dual = blend_transforms(weights, transforms)
-    rotated = positions+2*np.cross(real[..., :3], np.cross(real[..., :3], positions)+real[..., 3, None]*positions)
+    rotated = rotate_vectors(positions, real)
     conjugate = real*np.array([-1., -1., -1., 1.])
     translation = 2*quaternion_product(dual, conjugate)[..., :3]
     return rotated+translation

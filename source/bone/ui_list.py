@@ -8,7 +8,7 @@ class XXMI_UL_bone_items(bpy.types.UIList):
         btype = getattr(item, "bone_type", 'MORPH')
         plugin = get_bone_plugin(btype)
         bicon = plugin.icon
-        blabel = plugin.format_list_tag(item)
+        blabel = plugin.preset_label or plugin.format_list_tag(item)
 
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             row = layout.row(align=True)

@@ -693,11 +693,80 @@ void ApplyMorphSwing(inout Vertex v, float4 real, float4 dual)
 }
 
 
+
+StructuredBuffer<float4> ChainFrames : register(t58);
+
+uint ChainSegmentCount(uint bone, uint boneCount)
+{
+    uint rows, stride;
+    ChainFrames.GetDimensions(rows, stride);
+    if (rows != boneCount * 9 + 1 || ChainFrames[0].x != 31711.0)
+        return 0;
+    return min(8u, (uint)ChainFrames[1 + bone * 9].w);
+}
+
+float3 SkinAuthoredChain(uint b, uint count, float weight, float3 position)
+{
+    uint base = 1 + b * 9;
+    float totalLength = 0;
+    for (uint index = 0; index < count; ++index)
+        totalLength += distance(ChainFrames[base + index].xyz, ChainFrames[base + index + 1].xyz);
+
+    float3 posed[9];
+    float4 rotations[8];
+    posed[0] = ChainFrames[base].xyz;
+    float3 previousDrive = 0;
+    float lengthSoFar = 0;
+    float nearest = 3.402823e+38;
+    uint selected = 0;
+    float fraction = 0;
+    float3 radial = 0;
+    float peak = PEAK_WEIGHT(b);
+    for (uint s = 0; s < count; ++s) {
+        float3 start = ChainFrames[base + s].xyz;
+        float3 edge = ChainFrames[base + s + 1].xyz - start;
+        float segmentLength = length(edge);
+        if (segmentLength < 1e-5)
+            return 0;
+        float3 axis = edge / segmentLength;
+        float u = saturate(dot(position - start, axis) / segmentLength);
+        float3 offset = position - (start + u * edge);
+        float metric = dot(offset, offset);
+        if (metric < nearest) {
+            nearest = metric;
+            selected = s;
+            fraction = u;
+            radial = offset;
+        }
+        lengthSoFar += segmentLength;
+        float3 drive = ChainFrames[base + 1].w *
+            ApplyBoneDisplacement(b, peak * saturate(lengthSoFar / totalLength), position);
+        float3 slope = (drive - previousDrive) / segmentLength;
+        slope -= axis * dot(axis, slope);
+        slope *= min(1.0, 0.7 / max(1e-12, length(slope)));
+        float3 direction = normalize(axis + slope);
+        rotations[s] = normalize(float4(cross(axis, direction), 1.0 + dot(axis, direction)));
+        posed[s + 1] = posed[s] + direction * segmentLength;
+        previousDrive = drive;
+    }
+    float4 startRotation = rotations[selected];
+    float4 endRotation = startRotation;
+    if (selected > 0) startRotation = normalize(startRotation + rotations[selected - 1]);
+    if (selected + 1 < count) endRotation = normalize(endRotation + rotations[selected + 1]);
+    float4 rotation = normalize(lerp(startRotation, endRotation, fraction));
+    float3 center = lerp(posed[selected], posed[selected + 1], fraction);
+    return (center + RotateMorphVector(radial, rotation) - position) * saturate(weight / peak);
+}
+
+
 void DeformVertex(uint i) {
     Vertex v = BaseMesh[i];
     uint weight_offset = i * (NUM_BONES + 1);
+    bool rigid = Weights[weight_offset + NUM_BONES] >= 0.5;
 
     float3 total_disp = float3(0.0, 0.0, 0.0);
+    float3 chain_disp = 0;
+    float chain_weight = 0;
     float sum_w = 0.0;
     bool has_frames = HasMorphFrames(NUM_BONES);
     float4 morph_real = float4(0, 0, 0, 1);
@@ -706,7 +775,11 @@ void DeformVertex(uint i) {
     for (uint b = 0; b < NUM_BONES; b++) {
         float w = Weights[weight_offset + b];
         if (w > 0.0001) {
-            if (has_frames && MorphFrames[1 + b * 2].w > 1e-5) {
+            uint chain_count = ChainSegmentCount(b, NUM_BONES);
+            if (chain_count > 0 && !rigid) {
+                chain_disp += SkinAuthoredChain(b, chain_count, w, v.position);
+                chain_weight += saturate(w / PEAK_WEIGHT(b));
+            } else if (has_frames && MorphFrames[1 + b * 2].w > 1e-5) {
                 BlendMorphSwing(b, w, ApplyBoneDisplacement(b, 1.0, v.position), morph_real, morph_dual);
             } else {
                 total_disp += ApplyBoneDisplacement(b, w, v.position);
@@ -722,9 +795,10 @@ void DeformVertex(uint i) {
             total_disp = (total_disp / d_len) * MAX_DISP;
         }
 
+        total_disp += chain_disp / max(1.0, chain_weight);
         v.position += total_disp;
 
-        if (Weights[weight_offset + NUM_BONES] < 0.5) {
+        if (!rigid) {
             v.normal = normalize(v.normal + total_disp * 2.5);
         }
     }

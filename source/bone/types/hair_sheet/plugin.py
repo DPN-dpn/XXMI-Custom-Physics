@@ -19,7 +19,10 @@ from .operators import OPERATOR_CLASSES as _SHEET_OPERATORS
 @register_bone_plugin
 class HairSheetBonePlugin(BoneTypePlugin):
     type_id = "HAIR_SHEET"
-    label = "와이드 헤어 본 (넓은 통짜)"
+    label = "헤어 본"
+    family_id = "HAIR"
+    preset_id = "SHEET"
+    preset_label = "와이드"
     description = "등 뒤를 넓게 덮는 통짜 뒷머리·장발을 여러 줄(Column)의 다관절 체인으로 자동 분할해 찢어짐 없이 물결치게 합니다"
     icon = "MOD_WAVE"
     short_tag = "와이드헤어"
@@ -28,6 +31,8 @@ class HairSheetBonePlugin(BoneTypePlugin):
     physics_box_title = "와이드 헤어 다관절 물리 파라미터"
 
     shader_type_id = 3
+    follows_authored_chain = True
+    scale_authored_chain_drive = True
     is_chain = True
     weight_input_fields = ("stiffness", "hair_root_pin")
     is_morph_shell = False
@@ -38,7 +43,6 @@ class HairSheetBonePlugin(BoneTypePlugin):
     boundary_taper_max_delta = 0.10
     boundary_taper_passes = 4
     ib_taper_max_diff = 0.14
-    requires_custom_blend_remapping = True
     requires_head_tracking = True
     preview_max_disp_scale = 0.45
     ingame_max_disp_scale = 0.75
@@ -321,7 +325,7 @@ class HairSheetBonePlugin(BoneTypePlugin):
         )
 
     @classmethod
-    def pack_shader_motion_config(cls, p: dict) -> tuple:
+    def pack_shader_motion_config(cls, p: dict) -> dict:
         tension_val = max(0.2, float(p.get("hair_tension", p.get("speed", 1.15))))
         drag_val = max(0.1, float(p.get("hair_drag", 0.65)))
         inertia_val = max(0.0, float(p.get("hair_inertia", p.get("inertia", 1.20))))
@@ -341,7 +345,11 @@ class HairSheetBonePlugin(BoneTypePlugin):
         whip_extra = whip_val
         inertia_scale = inertia_val
         idle_scale = wind_val
-        return stiff_k, damp_c, speed_c, whip_extra, inertia_scale, idle_scale
+        return {
+            "stiff_k": stiff_k, "damp_c": damp_c, "inertia": inertia_scale,
+            "idle": idle_scale, "speed": speed_c, "whip": whip_extra,
+            "gravity": 0.0, "head_cancel": 0.0,
+        }
 
     @classmethod
     def pack_shader_vertex_params(cls, p: dict) -> tuple:

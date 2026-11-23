@@ -14,8 +14,10 @@ from .ini_parser import (
     _find_position_buffers,
     backup_ini_file,
 )
-from .shared_runtime import export_actor_anchors, write_morph_frames
-from ..bone.frames import morph_rest_frames
+from .shared_runtime import export_actor_anchors, export_chain_frames, write_morph_frames
+from .native_skinning import export_skinning_overrides
+from ..bone.data import get_bone_item
+from ..bone.frames import authored_chains, morph_rest_frames
 from ..bone.regions import (
     COINCIDENT_POSITION_TOLERANCE,
     REGISTERED_POSITION_TOLERANCE,
@@ -247,6 +249,11 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
 
         try:
             world_morph_frames = morph_rest_frames(props, active_bones)
+            world_chains = authored_chains(props, active_bones)
+            chain_counts = {name: len(segments) for name, (segments, _) in world_chains.items()}
+            native_roots = {i: world_chains[name][1][0] for i, name in enumerate(active_bones) if name in world_chains}
+            disable_native = [i for i in native_roots if not get_bone_item(props, active_bones[i]).preserve_native_skinning]
+            native_peaks = [get_bone_item(props, name).peak_weight for name in active_bones]
         except ValueError as error:
             self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
@@ -300,6 +307,7 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
 
             matched_in_ini = []
             custom_blend_map = {}
+            skinning_bindings = {}
 
             for item in pos_buffers:
                 if len(item) == 7:
@@ -531,6 +539,16 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                 has_physics = any(mw > 0.001 for mw in max_bone_weights) or (float(rig_out.max()) > 0.001)
 
                 if has_physics:
+                    if disable_native and any(np.any(w_out_list[i] > 1e-4) for i in disable_native):
+                        try:
+                            skinning_bindings.update(export_skinning_overrides(
+                                custom_physics_dir, idx, effective_game, blend_sec, ini_sections,
+                                res_to_filename, buf_in_world, w_out_list, native_peaks,
+                                native_roots, disable_native,
+                            ))
+                        except (OSError, ValueError) as error:
+                            self.report({'ERROR'}, f"헤어 바닐라 웨이트 설정 적용 실패: {error}")
+                            return {'CANCELLED'}
                     # CustomPhysicsMap_{idx}.buf 바이너리 빌드 (stride: (num_bones + 1) * 4)
                     map_cols = [*w_out_list, rig_out]
                     map_bytes = np.column_stack(map_cols).astype('<f4').tobytes()
@@ -631,6 +649,10 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                             c_w, sign_x, bi, char_z_min, char_height, is_back_bone=is_back_bone
                         )
                         btype_id = plugin.resolve_shader_type_id(b_params, is_pelvis_fallback=(anchor_btype == 1))
+                        if bn_cur in world_chains:
+                            _, nodes = world_chains[bn_cur]
+                            target_root_w = nodes[0]
+                            target_aux_w = nodes[0] - 0.15 * (nodes[1] - nodes[0])
 
                         dists_root = np.linalg.norm(buf_in_world - target_root_w, axis=1)
                         dists_root[~non_phys_mask] = np.inf
@@ -665,6 +687,12 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                         else:
                             tip_pos = [float(r0_pos[0]), float(r0_pos[1]), float(r0_pos[2] - 0.8)]
                         rest_tips.append(tip_pos)
+
+                    for bone_index, name in enumerate(active_bones):
+                        if name in world_chains:
+                            _, nodes = world_chains[name]
+                            rest_roots[bone_index] = list(world_to_buf_mat @ Vector(nodes[0]))
+                            rest_tips[bone_index] = list(world_to_buf_mat @ Vector(nodes[-1]))
 
                     if needs_head_tracking and len(buf_np) > 0:
                         track_r_indices = [r[0] for bi_h, r in enumerate(root_indices) if bi_h < len(track_mask) and track_mask[bi_h]]
@@ -742,15 +770,17 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                     _export_physics_state_buf(custom_physics_dir, idx, num_bones, track_object_frame=(effective_game == "ZZMI"))
                     eligible_anchors = non_phys_mask & (sum(w_out_list) < 1e-4) & (rig_out < 0.5)
                     export_actor_anchors(custom_physics_dir, idx, buf_np[:, :3], eligible_anchors)
+                    if world_chains:
+                        export_chain_frames(custom_physics_dir, idx, active_bones, world_chains, world_to_buf_mat, props)
                     if world_morph_frames:
                         write_morph_frames(custom_physics_dir, idx, active_bones, world_morph_frames, world_to_buf_mat)
 
                     # 공용 런타임이 읽을 게임별 물리 설정을 저장합니다.
                     bone_types_list = [r[2] for r in root_indices]
                     if effective_game == 'SRMI':
-                        export_vertex_physics_config_srmi(custom_physics_dir, idx, n_buf, props, global_peak_weight, root_indices, rest_roots=rest_roots, rest_tips=rest_tips)
+                        export_vertex_physics_config_srmi(custom_physics_dir, idx, n_buf, props, global_peak_weight, root_indices, rest_roots=rest_roots, rest_tips=rest_tips, chain_counts=chain_counts)
                     else:
-                        export_physics_motion_config_zzmi(custom_physics_dir, idx, root_indices, props, head_track_info=head_track_info, rest_roots=rest_roots, rest_tips=rest_tips, vanilla_sensors=vanilla_sensors)
+                        export_physics_motion_config_zzmi(custom_physics_dir, idx, root_indices, props, head_track_info=head_track_info, rest_roots=rest_roots, rest_tips=rest_tips, vanilla_sensors=vanilla_sensors, chain_counts=chain_counts)
                         export_vertex_physics_config_zzmi(custom_physics_dir, idx, n_buf, props, global_peak_weight, bone_types=bone_types_list, rest_roots=rest_roots)
 
                     # 본 플러그인이 커스텀 Blend 버퍼(vb2) 재매핑을 요구하는 경우 플러그인에 위임
@@ -793,9 +823,9 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                     master_idx = master_entry[0]
 
                 if effective_game == 'SRMI':
-                    inject_physics_srmi(ini_path, matched_in_ini, props, master_idx, num_bones, has_morph_frames=bool(world_morph_frames))
+                    inject_physics_srmi(ini_path, matched_in_ini, props, master_idx, num_bones, has_morph_frames=bool(world_morph_frames), has_chain_frames=bool(world_chains), skinning_bindings=skinning_bindings)
                 else:
-                    inject_physics_zzmi(ini_path, matched_in_ini, props, master_idx, num_bones, custom_blend_map=custom_blend_map, has_morph_frames=bool(world_morph_frames))
+                    inject_physics_zzmi(ini_path, matched_in_ini, props, master_idx, num_bones, custom_blend_map=custom_blend_map, has_morph_frames=bool(world_morph_frames), has_chain_frames=bool(world_chains), skinning_bindings=skinning_bindings)
                 total_modified_inis += 1
 
         if total_injected_buffers == 0:

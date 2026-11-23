@@ -238,3 +238,102 @@ void ApplyMorphSwing(inout Vertex v, float4 real, float4 dual)
     v.tangent.xyz = RotateMorphVector(v.tangent.xyz, q);
 }
 """
+
+
+def export_chain_frames(export_dir, idx, names, chains, world_to_buffer, props):
+    from mathutils import Vector
+    from ..core.chain_skinning import MAX_SEGMENTS
+    from ..core import get_bone_plugin
+    from ..bone.data import get_bone_params
+
+    payload = bytearray(pack("<4f", 31711.0, 0.0, 0.0, 0.0))
+    for name in names:
+        if name not in chains:
+            payload.extend(bytes(16 * (MAX_SEGMENTS + 1)))
+            continue
+        _, points = chains[name]
+        params = get_bone_params(props, name)
+        plugin = get_bone_plugin(params["bone_type"])
+        gain = plugin.get_effective_strength(params) if plugin.scale_authored_chain_drive else 1.0
+        for i, point in enumerate(points):
+            position = world_to_buffer @ Vector(point)
+            metadata = (len(points) - 1, gain)
+            payload.extend(pack("<4f", *position, metadata[i] if i < len(metadata) else 0))
+        payload.extend(bytes(16 * (MAX_SEGMENTS + 1 - len(points))))
+    (Path(export_dir) / f"CustomPhysicsChainFrames_{idx}.buf").write_bytes(payload)
+
+
+def chain_frames_resource(idx):
+    return f"""[ResourcePhysicsChainFrames_{idx}]
+type = StructuredBuffer
+stride = 16
+filename = CustomPhysics/CustomPhysicsChainFrames_{idx}.buf
+
+"""
+
+
+CHAIN_SKINNING_HLSL = """
+StructuredBuffer<float4> ChainFrames : register(t58);
+
+uint ChainSegmentCount(uint bone, uint boneCount)
+{
+    uint rows, stride;
+    ChainFrames.GetDimensions(rows, stride);
+    if (rows != boneCount * 9 + 1 || ChainFrames[0].x != 31711.0)
+        return 0;
+    return min(8u, (uint)ChainFrames[1 + bone * 9].w);
+}
+
+float3 SkinAuthoredChain(uint b, uint count, float weight, float3 position)
+{
+    uint base = 1 + b * 9;
+    float totalLength = 0;
+    for (uint index = 0; index < count; ++index)
+        totalLength += distance(ChainFrames[base + index].xyz, ChainFrames[base + index + 1].xyz);
+
+    float3 posed[9];
+    float4 rotations[8];
+    posed[0] = ChainFrames[base].xyz;
+    float3 previousDrive = 0;
+    float lengthSoFar = 0;
+    float nearest = 3.402823e+38;
+    uint selected = 0;
+    float fraction = 0;
+    float3 radial = 0;
+    float peak = PEAK_WEIGHT(b);
+    for (uint s = 0; s < count; ++s) {
+        float3 start = ChainFrames[base + s].xyz;
+        float3 edge = ChainFrames[base + s + 1].xyz - start;
+        float segmentLength = length(edge);
+        if (segmentLength < 1e-5)
+            return 0;
+        float3 axis = edge / segmentLength;
+        float u = saturate(dot(position - start, axis) / segmentLength);
+        float3 offset = position - (start + u * edge);
+        float metric = dot(offset, offset);
+        if (metric < nearest) {
+            nearest = metric;
+            selected = s;
+            fraction = u;
+            radial = offset;
+        }
+        lengthSoFar += segmentLength;
+        float3 drive = ChainFrames[base + 1].w *
+            ApplyBoneDisplacement(b, peak * saturate(lengthSoFar / totalLength), position);
+        float3 slope = (drive - previousDrive) / segmentLength;
+        slope -= axis * dot(axis, slope);
+        slope *= min(1.0, 0.7 / max(1e-12, length(slope)));
+        float3 direction = normalize(axis + slope);
+        rotations[s] = normalize(float4(cross(axis, direction), 1.0 + dot(axis, direction)));
+        posed[s + 1] = posed[s] + direction * segmentLength;
+        previousDrive = drive;
+    }
+    float4 startRotation = rotations[selected];
+    float4 endRotation = startRotation;
+    if (selected > 0) startRotation = normalize(startRotation + rotations[selected - 1]);
+    if (selected + 1 < count) endRotation = normalize(endRotation + rotations[selected + 1]);
+    float4 rotation = normalize(lerp(startRotation, endRotation, fraction));
+    float3 center = lerp(posed[selected], posed[selected + 1], fraction);
+    return (center + RotateMorphVector(radial, rotation) - position) * saturate(weight / peak);
+}
+"""
