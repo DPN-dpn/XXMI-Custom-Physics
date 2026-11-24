@@ -54,6 +54,9 @@ def bind_chain(points, rest):
 def deform_chain(points, binds, posed, rotations, weights):
     segment, t, offset = binds
     # Average the two segment orientations at a shared joint, then interpolate.
+    alignment = np.sum(rotations[:-1] * rotations[1:], axis=1)
+    signs = np.r_[1, np.cumprod(np.where(alignment < 0, -1, 1))]
+    rotations = rotations * signs[:, None]
     joints = np.vstack((rotations[0], rotations[:-1] + rotations[1:], rotations[-1]))
     joints /= np.linalg.norm(joints, axis=1)[:, None]
     q = joints[segment] * (1 - t[:, None]) + joints[segment + 1] * t[:, None]

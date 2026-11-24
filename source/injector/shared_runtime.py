@@ -440,6 +440,11 @@ float3 SkinAuthoredChain(uint b, uint count, float weight, float3 position)
             previousDrive = drive;
         }
     }
+    // q and -q describe the same pose. Align adjacent segments before blending.
+    for (uint joint = 1; joint < count; ++joint) {
+        if (dot(rotations[joint - 1], rotations[joint]) < 0)
+            rotations[joint] = -rotations[joint];
+    }
     float4 startRotation = rotations[selected];
     float4 endRotation = startRotation;
     if (selected > 0) startRotation = normalize(startRotation + rotations[selected - 1]);
