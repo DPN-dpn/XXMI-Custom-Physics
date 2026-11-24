@@ -251,6 +251,11 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
             world_morph_frames = morph_rest_frames(props, active_bones)
             world_chains = authored_chains(props, active_bones)
             chain_counts = {name: len(segments) for name, (segments, _) in world_chains.items()}
+            from ..core import get_bone_plugin
+            chain_nodes = any(
+                get_bone_plugin(get_bone_item(props, name).bone_type).shader_chain_motion_call
+                for name in chain_counts
+            )
             native_roots = {i: world_chains[name][1][0] for i, name in enumerate(active_bones) if name in world_chains}
             disable_native = [i for i in native_roots if not get_bone_item(props, active_bones[i]).preserve_native_skinning]
             native_peaks = [get_bone_item(props, name).peak_weight for name in active_bones]
@@ -767,9 +772,17 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                         }
 
                     # 런타임 물리 상태 버퍼 초기화
-                    _export_physics_state_buf(custom_physics_dir, idx, num_bones, track_object_frame=(effective_game == "ZZMI"))
+                    _export_physics_state_buf(custom_physics_dir, idx, num_bones, track_object_frame=(effective_game == "ZZMI"), chain_nodes=chain_nodes)
                     eligible_anchors = non_phys_mask & (sum(w_out_list) < 1e-4) & (rig_out < 0.5)
-                    export_actor_anchors(custom_physics_dir, idx, buf_np[:, :3], eligible_anchors)
+                    head_eligible = None
+                    if chain_nodes and needs_head_tracking:
+                        tracked_roots = np.array([buf_in_world[r[0]] for r, track in zip(root_indices, track_mask) if track])
+                        center = tracked_roots.mean(axis=0)
+                        head_eligible = (
+                            (buf_in_world[:, 2] >= center[2] - 0.08)
+                            & (np.linalg.norm(buf_in_world - center, axis=1) <= 0.23)
+                        )
+                    export_actor_anchors(custom_physics_dir, idx, buf_np[:, :3], eligible_anchors, head_eligible)
                     if world_chains:
                         export_chain_frames(custom_physics_dir, idx, active_bones, world_chains, world_to_buf_mat, props)
                     if world_morph_frames:

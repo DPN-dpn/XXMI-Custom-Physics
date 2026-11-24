@@ -102,9 +102,15 @@ def _find_best_transform_for_object(kd_buf, sample_obj, obj):
     return best_mat, best_score
 
 
-def _export_physics_state_buf(export_dir, idx, num_bones=1, track_object_frame=False):
+def _export_physics_state_buf(export_dir, idx, num_bones=1, track_object_frame=False, chain_nodes=False):
     out_path = os.path.join(export_dir, f"CustomPhysicsState_{idx}.buf")
-    total_slots = max(1, num_bones) * 8 + (21 if track_object_frame else 16)
+    bones = max(1, num_bones)
+    if chain_nodes:
+        total_slots = bones * (8 + 17) + 24 + 3
+        if track_object_frame:
+            total_slots += 25 * bones  # world rotations, angular velocities and skinning rotations
+    else:
+        total_slots = bones * 8 + (21 if track_object_frame else 16)
     with open(out_path, 'wb') as f:
         f.write(bytearray(total_slots * 16))
 

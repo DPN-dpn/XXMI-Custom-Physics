@@ -11,6 +11,8 @@ from ..bone.data import get_bone_params
 from .native_skinning import skinning_override_lines, skinning_resource_sections
 from .shared_runtime import (
     ACTOR_MOTION_HLSL,
+    CHAIN_FRAMES_HLSL,
+    CHAIN_NODE_STATE_HLSL,
     CHAIN_SKINNING_HLSL,
     DEFORM_GROUPS,
     DEFORM_THREADS,
@@ -19,6 +21,7 @@ from .shared_runtime import (
     actor_tracking_ini,
     available,
     chain_frames_resource,
+    chain_motion_dispatch,
     morph_frames_resource,
     rest_positions,
     rounded_bone_configs,
@@ -122,8 +125,12 @@ def export_physics_motion_config_zzmi(export_dir, idx, root_vert_indices, props,
         if not p.shader_motion_call:
             continue
         kw = "if" if not motion_dispatch_lines else "else if"
-        motion_dispatch_lines.append(f"                {kw} (cfg.bone_type == {tid}) {{\n                    {p.shader_motion_call}\n                }}")
+        motion_dispatch_lines.append(f"                {kw} (cfg.bone_type == {tid}) {{\n                    {chain_motion_dispatch(p, p.shader_motion_call)}\n                }}")
     motion_dispatch_hlsl = " ".join(motion_dispatch_lines) if motion_dispatch_lines else "SimulateBust(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel);"
+    world_chain_types = " || ".join(
+        f"cfg.bone_type == {tid}" for tid, plugin in plugins_by_id.items()
+        if plugin.shader_chain_motion_call
+    ) or "false"
 
     hlsl_code = f"""// ============================================================================
 // XXMI Custom Physics - Modular Bone Motion Pass (ZZMI / N-Bones)
@@ -140,22 +147,50 @@ RWStructuredBuffer<float4> PhysState : register(u6);
 
 {config.hlsl()}
 
+{CHAIN_FRAMES_HLSL}
+#define XXMI_WORLD_CHAIN_FOLLOW 1
+{CHAIN_NODE_STATE_HLSL}
+
 {plugin_motion_hlsl}
 
 {ACTOR_MOTION_HLSL}
 
-float3 ObjectMotionDelta(float3 root, float time, float dt) {{
+float3 ObjectMotionVelocity(float3 root, float time) {{
     uint slot = NUM_BONES * 8 + 12;
     uint size, stride;
     PhysState.GetDimensions(size, stride);
     if (size < slot + 9) return 0;
     float4 sample = PhysState[slot];
-    if (sample.z < 0.5 || abs(time - sample.x) > 0.0001 || abs(dt - sample.y) > 0.002)
+    float age = time - sample.x;
+    // Motion can run in a shadow pass before this frame's valid color pass.
+    if (sample.z < 0.5 || age < 0 || age > 0.075 || sample.y < 0.002)
         return 0;
     float3 delta = root.x * PhysState[slot + 5].xyz + root.y * PhysState[slot + 6].xyz +
         root.z * PhysState[slot + 7].xyz + PhysState[slot + 8].xyz;
     // Ignore discontinuities independently from the skinned anchor velocity.
-    return all(isfinite(delta)) && length(delta) < 0.15 ? delta : 0;
+    return all(isfinite(delta)) && length(delta) < 0.15 ? delta / sample.y : 0;
+}}
+
+bool CurrentObjectFrame(float time) {{
+    uint slot = NUM_BONES * 8 + 12;
+    uint size, stride;
+    PhysState.GetDimensions(size, stride);
+    if (size < slot + 9) return false;
+    float4 sample = PhysState[slot];
+    return sample.w > 0.5 && abs(time - sample.x) <= 0.0001;
+}}
+
+float3 CurrentWorldTranslation(float time) {{
+    uint slot = NUM_BONES * 8 + 12;
+    float4 sample = PhysState[slot];
+    if (sample.z < 0.5 || sample.y < 0.002) return 0;
+    uint rows, stride;
+    PhysState.GetDimensions(rows, stride);
+    if (rows < NUM_BONES * 8 + 24 || PhysState[NUM_BONES * 8 + 21].w < 0.5)
+        return 0;
+    // Deform runs before native skinning. Transform the measured movement
+    // through the inverse of the live support pose so skinning restores its direction.
+    return LiveToRestVector(PhysState[slot + 8].xyz / sample.y, time, NUM_BONES);
 }}
 
 [numthreads(1, 1, 1)]
@@ -237,6 +272,11 @@ void main() {{
         float3 v3         = s6.xyz;
 
         BoneConfig cfg = BONES(b);
+        bool world_chain = HasChainNodeState(b) && ({world_chain_types})
+            && ChainSegmentCount(b, NUM_BONES) > 0;
+        // Shadow draws can reach Motion before Track sees this frame's valid transform.
+        if (world_chain && !CurrentObjectFrame(time)) continue;
+        float3 measured_translation = world_chain ? CurrentWorldTranslation(time) : 0;
         float3 p_root = LiveMesh[cfg.root_idx].position;
         float3 p_aux  = LiveMesh[cfg.aux_idx].position;
         float3 curr_root = 0.55 * p_root + 0.45 * p_aux;
@@ -260,7 +300,8 @@ void main() {{
             if (abs(raw_dt) > 0.0005) {{
                 float dt = clamp(raw_dt, 0.002, 0.04);
                 float3 delta = StabilizeActorDelta(curr_root - prev_root, curr_root, time, raw_dt, NUM_BONES);
-                if (length(delta) > 0.15 || raw_dt < 0.0 || raw_dt > 0.15) {{
+                bool chain_reset = (!world_chain && length(delta) > 0.15) || raw_dt < 0.0 || raw_dt > 0.15;
+                if (chain_reset) {{
                     delta = float3(0, 0, 0);
                     spring_vel = float3(0, 0, 0);
                     tip_vel = float3(0, 0, 0);
@@ -269,7 +310,10 @@ void main() {{
 
                 float3 raw_vel = (delta / dt) * 0.8;
                 if (length(raw_vel) > 3.0) raw_vel = float3(0, 0, 0);
-                float3 object_vel = ObjectMotionDelta(curr_root, time, raw_dt) * (0.8 / dt);
+                float3 object_vel = ObjectMotionVelocity(curr_root, time) * 0.8;
+                float3 chain_velocity = measured_translation;
+                if (chain_reset) chain_velocity = 0;
+                float3 chain_head_turn = chain_reset ? 0 : HeadTurnInRestFrame(time, NUM_BONES);
                 raw_vel += object_vel * min(1.0, 1.0 / max(length(object_vel), 1e-5));
                 float sub_dt = dt * 0.25;
 
@@ -287,7 +331,7 @@ void main() {{
         PhysState[base_slot + 4] = float4(tip_vel, 0.0);
         PhysState[base_slot + 5] = float4(d3, 0.0);
         PhysState[base_slot + 6] = float4(v3, 0.0);
-        PhysState[base_slot + 7] = float4(0, 0, 0, cfg.head_cancel);
+        PhysState[base_slot + 7] = float4(measured_translation, cfg.head_cancel);
     }}
 }}
 """
@@ -363,6 +407,10 @@ RWStructuredBuffer<Vertex> Output : register(u5);
 
 {config.hlsl()}
 
+{CHAIN_FRAMES_HLSL}
+#define XXMI_WORLD_CHAIN_FOLLOW 1
+{CHAIN_NODE_STATE_HLSL}
+
 {plugin_vertex_hlsl}
 
 float3 ApplyBoneDisplacement(uint b, float w, float3 v_pos) {{
@@ -395,6 +443,8 @@ void DeformVertex(uint i) {{
             if (chain_count > 0 && !rigid) {{
                 chain_disp += SkinAuthoredChain(b, chain_count, w, v.position);
                 chain_weight += saturate(w / PEAK_WEIGHT(b));
+            }} else if (chain_count > 0 && ChainNodesReady(b)) {{
+                total_disp += RigidChainDisplacement(b, chain_count, w);
             }} else if (has_frames && MorphFrames[1 + b * 2].w > 1e-5) {{
                 BlendMorphSwing(b, w, ApplyBoneDisplacement(b, 1.0, v.position), morph_real, morph_dual);
             }} else {{
@@ -579,10 +629,15 @@ cs-u6 = ResourcePhysicsState_{master_idx}
 cs-t55 = ref ResourcePhysicsMotionConfig_{master_idx}
 ResourcePhysicsSavedCB13 = ref cs-cb13
 cs-cb13 = ref vs-cb1
+{f"cs-t52 = ref ResourceCustomPhysicsExtracted_{master_idx}" if has_chain_frames else "cs-t52 = null"}
 {actor_tracking_ini("ZZMI", master_idx)}
+cs-t52 = null
 cs-cb13 = ref ResourcePhysicsSavedCB13
 ResourcePhysicsSavedCB13 = null
+{f"cs-t58 = ref ResourcePhysicsChainFrames_{master_idx}" if has_chain_frames else "cs-t58 = null"}
 {run_shader("ZZMI", "Motion")}
+{f"dump = buf ResourcePhysicsState_{master_idx}" if use_debug and has_chain_frames else ""}
+cs-t58 = null
 cs-t55 = null
 cs-u6 = null
 cs-t50 = null

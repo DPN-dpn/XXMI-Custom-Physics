@@ -7,6 +7,7 @@ struct Vertex {
 };
 
 StructuredBuffer<Vertex> LiveMesh : register(t50);
+StructuredBuffer<Vertex> RestMesh : register(t52);
 StructuredBuffer<uint> Config : register(t55);
 StructuredBuffer<uint> Anchors : register(t56);
 Texture1D<float4> IniParams : register(t120);
@@ -42,10 +43,9 @@ void TrackObjectFrame(uint slot, float time)
         if (row < 3)
             valid = valid && abs(world[row].w) < 0.001 && abs(length(world[row].xyz) - 1) < 0.02;
     }
-    if (!valid) {
-        PhysState[slot] = 0;
-        return;
-    }
+    // Shadow and other passes can use a different layout at the same slot.
+    // Keep the last valid object sample until a compatible draw replaces it.
+    if (!valid) return;
 
     float4x4 previous = float4x4(PhysState[slot + 1], PhysState[slot + 2],
                                 PhysState[slot + 3], PhysState[slot + 4]);
@@ -62,6 +62,87 @@ void TrackObjectFrame(uint slot, float time)
 }
 #endif
 
+void StoreRestBasis(uint indexBase, uint3 indices, float3 liveEdge, float3 liveSide)
+{
+    uint rows, stride;
+    PhysState.GetDimensions(rows, stride);
+    if (rows < indexBase + 3)
+        return;
+
+    PhysState[indexBase] = 0;
+    uint vertexCount, vertexStride;
+    RestMesh.GetDimensions(vertexCount, vertexStride);
+    if (any(indices >= vertexCount))
+        return;
+
+    float3 a = RestMesh[indices.x].position;
+    float3 edge = RestMesh[indices.y].position - a;
+    float3 side = RestMesh[indices.z].position - a;
+    float3 normal = cross(edge, side);
+    if (dot(normal, normal) < 1e-10 ||
+        abs(length(liveEdge) / max(length(edge), 1e-5) - 1.0) > 0.15 ||
+        abs(length(liveSide) / max(length(side), 1e-5) - 1.0) > 0.15)
+        return;
+
+    float3 x = normalize(edge);
+    float3 z = normalize(normal);
+    PhysState[indexBase] = float4(x, 1);
+    PhysState[indexBase + 1] = float4(cross(z, x), 0);
+    PhysState[indexBase + 2] = float4(z, 0);
+}
+
+void TrackHead(uint slot, uint restSlot, float time, uint anchorCount, uint vertexCount)
+{
+    uint rows, stride, restCount;
+    PhysState.GetDimensions(rows, stride);
+    if (anchorCount < 6 || rows < slot + 3)
+        return;
+
+    float4 previousX = PhysState[slot];
+    float4 previousY = PhysState[slot + 1];
+    float dt = time - previousX.w;
+    if (previousY.w > 0.5 && abs(dt) <= 0.0005)
+        return;
+    PhysState[slot + 1] = 0;
+    PhysState[slot + 2] = float4(0, 0, 0, time);
+    PhysState[restSlot] = 0;
+
+    RestMesh.GetDimensions(restCount, stride);
+    uint3 ids = uint3(Anchors[3], Anchors[4], Anchors[5]);
+    if (any(ids >= min(vertexCount, restCount)))
+        return;
+    float3 edge = LiveMesh[ids.y].position - LiveMesh[ids.x].position;
+    float3 side = LiveMesh[ids.z].position - LiveMesh[ids.x].position;
+    float3 restEdge = RestMesh[ids.y].position - RestMesh[ids.x].position;
+    float3 restSide = RestMesh[ids.z].position - RestMesh[ids.x].position;
+    float3 normal = cross(edge, side);
+    float3 restNormal = cross(restEdge, restSide);
+    if (!all(isfinite(edge + side)) || dot(restNormal, restNormal) < 1e-10 ||
+        dot(normal, normal) < 1e-10 ||
+        abs(length(edge) / max(length(restEdge), 1e-5) - 1) > 0.15 ||
+        abs(length(side) / max(length(restSide), 1e-5) - 1) > 0.15)
+        return;
+
+    float3 x = normalize(edge);
+    float3 z = normalize(normal);
+    float3 y = cross(z, x);
+    PhysState[slot] = float4(x, time);
+    PhysState[slot + 1] = float4(y, 1);
+    float3 restX = normalize(restEdge);
+    float3 restZ = normalize(restNormal);
+    float3 restY = cross(restZ, restX);
+    PhysState[restSlot] = float4(restX, 2);
+    PhysState[restSlot + 1] = float4(restY, 0);
+    PhysState[restSlot + 2] = float4(restZ, 0);
+    if (previousY.w < 0.5 || dt < 0.002 || dt > 0.15 ||
+        dot(previousX.xyz, x) < 0.8 || dot(previousY.xyz, y) < 0.8)
+        return;
+    float3 turn = (cross(previousX.xyz, x) + cross(previousY.xyz, y) +
+                   cross(cross(previousX.xyz, previousY.xyz), z)) * 0.5;
+    float3 restTurn = restX * dot(turn, x) + restY * dot(turn, y) + restZ * dot(turn, z);
+    PhysState[slot + 2] = float4(restTurn, time);
+}
+
 [numthreads(1, 1, 1)]
 void main()
 {
@@ -72,12 +153,19 @@ void main()
 #endif
     float4 last = PhysState[slot];
     float dt = time - last.x;
-    if (last.w > 0.5 && abs(dt) <= 0.0005)
-        return;
-
     uint anchorCount, anchorStride, vertexCount, vertexStride;
     Anchors.GetDimensions(anchorCount, anchorStride);
     LiveMesh.GetDimensions(vertexCount, vertexStride);
+#ifdef XXMI_TRACK_OBJECT_FRAME
+    if (anchorCount >= 6) {
+        float4 objectSample = PhysState[Config[0] * 8 + 12];
+        if (objectSample.w < 0.5 || abs(time - objectSample.x) > 0.0001)
+            return;
+    }
+#endif
+    TrackHead(Config[0] * (8 + 17) + 24, Config[0] * 8 + 21, time, anchorCount, vertexCount);
+    if (last.w > 0.5 && abs(dt) <= 0.0005)
+        return;
     if (anchorCount < 3 || vertexCount == 0) {
         PhysState[slot] = 0;
         return;
@@ -101,6 +189,8 @@ void main()
 
     float3 x = normalize(edge);
     float3 y = cross(normalize(normal), x);
+    if (anchorCount < 6)
+        StoreRestBasis(Config[0] * 8 + 21, index, edge, c - a);
     float3 center = (a + b + c) / 3.0;
     float3 oldCenter = PhysState[slot + 1].xyz;
     float3 oldX = PhysState[slot + 2].xyz;

@@ -4,6 +4,8 @@ from .ini_parser import _clean_injected_lines, backup_ini_file
 from .native_skinning import skinning_override_lines, skinning_resource_sections
 from .shared_runtime import (
     ACTOR_MOTION_HLSL,
+    CHAIN_FRAMES_HLSL,
+    CHAIN_NODE_STATE_HLSL,
     CHAIN_SKINNING_HLSL,
     DEFORM_GROUPS,
     DEFORM_THREADS,
@@ -12,6 +14,7 @@ from .shared_runtime import (
     actor_tracking_ini,
     available,
     chain_frames_resource,
+    chain_motion_dispatch,
     morph_frames_resource,
     rest_positions,
     rounded_bone_configs,
@@ -105,7 +108,7 @@ def export_vertex_physics_config_srmi(export_dir, idx, vertex_count, props, peak
         motion_call = p.srmi_motion_call or p.shader_motion_call
         if motion_call:
             kw = "if" if not motion_dispatch_lines else "else if"
-            motion_dispatch_lines.append(f"                    {kw} (cfg.bone_type == {tid}) {{\n                        {motion_call}\n                    }}")
+            motion_dispatch_lines.append(f"                    {kw} (cfg.bone_type == {tid}) {{\n                        {chain_motion_dispatch(p, motion_call)}\n                    }}")
         if p.shader_vertex_call and tid != 0:
             vertex_dispatch_lines.append(f"    if (bt == {tid}) return {p.shader_vertex_call};")
     motion_dispatch_hlsl = " ".join(motion_dispatch_lines) if motion_dispatch_lines else "SimulateBust(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel);"
@@ -129,6 +132,9 @@ RWStructuredBuffer<Vertex> Output : register(u5);
 RWStructuredBuffer<float4> PhysState : register(u6);
 
 {config.hlsl()}
+
+{CHAIN_FRAMES_HLSL}
+{CHAIN_NODE_STATE_HLSL}
 
 {plugin_motion_hlsl}
 
@@ -190,7 +196,8 @@ void UpdateMotion() {{
                     float dt = clamp(raw_dt, 0.002, 0.04);
                     float3 delta = StabilizeActorDelta(curr_root - prev_root, curr_root, time, raw_dt, NUM_BONES);
 
-                    if (length(delta) > 0.25 || raw_dt < 0.0 || raw_dt > 0.15) {{
+                    bool chain_reset = length(delta) > 0.25 || raw_dt < 0.0 || raw_dt > 0.15;
+                    if (chain_reset) {{
                         delta = float3(0.0, 0.0, 0.0);
                         spring_vel = float3(0.0, 0.0, 0.0);
                         tip_vel = float3(0.0, 0.0, 0.0);
@@ -198,6 +205,8 @@ void UpdateMotion() {{
                     }}
 
                     float3 raw_vel = delta / dt;
+                    float3 chain_velocity = chain_reset ? 0 : LiveToRestVector(raw_vel, time, NUM_BONES);
+                    float3 chain_head_turn = chain_reset ? 0 : HeadTurnInRestFrame(time, NUM_BONES);
                     float sub_dt = dt * 0.25;
 
 {motion_dispatch_hlsl}
@@ -241,6 +250,8 @@ void DeformVertex(uint i) {{
             if (chain_count > 0 && !rigid) {{
                 chain_disp += SkinAuthoredChain(b, chain_count, w, v.position);
                 chain_weight += saturate(w / PEAK_WEIGHT(b));
+            }} else if (chain_count > 0 && ChainNodesReady(b)) {{
+                total_disp += RigidChainDisplacement(b, chain_count, w);
             }} else if (has_frames && MorphFrames[1 + b * 2].w > 1e-5) {{
                 BlendMorphSwing(b, w, ApplyBoneDisplacement(b, 1.0, v.position), morph_real, morph_dual);
             }} else {{
@@ -427,9 +438,9 @@ cs-u5 = ResourcePhysicsAnimated_{idx}
 cs-u6 = ResourcePhysicsState_{master_idx}
 cs-t55 = ref ResourcePhysicsConfig_{idx}
 {actor_tracking_ini("SRMI", master_idx)}
+{f"cs-t58 = ref ResourcePhysicsChainFrames_{idx}" if has_chain_frames else "cs-t58 = null"}
 {run_shader("SRMI", "Motion")}
 {f"cs-t57 = ref ResourcePhysicsMorphFrames_{idx}" if has_morph_frames else "cs-t57 = null"}
-{f"cs-t58 = ref ResourcePhysicsChainFrames_{idx}" if has_chain_frames else "cs-t58 = null"}
 {run_shader("SRMI", "Deform")}
 cs-t58 = null
 cs-t57 = null

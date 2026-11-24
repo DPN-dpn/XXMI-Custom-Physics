@@ -94,6 +94,7 @@ def calculate_chain_polyline_weights(
     return_axial_and_radial=False,
     z_top_override=None,
     z_bot_override=None,
+    axial_falloff=True,
 ):
     """
     다관절 체인 폴리라인 [P_0 -> P_1 -> ... -> P_K]을 따라
@@ -165,9 +166,13 @@ def calculate_chain_polyline_weights(
     r_pin = float(np.clip(root_pin if root_pin is not None else 0.035, 0.0, 0.65))
     u = np.clip((best_s - r_pin) / max(1e-4, 1.0 - r_pin), 0.0, 1.0)
 
-    stiff_c = float(np.clip(stiffness, 0.0, 1.0))
-    gamma = 1.0 + 1.8 * (stiff_c ** 1.35)
-    w_axial = np.power(u, gamma)
+    if axial_falloff:
+        stiff_c = float(np.clip(stiffness, 0.0, 1.0))
+        gamma = 1.0 + 1.8 * (stiff_c ** 1.35)
+        w_axial = np.power(u, gamma)
+    else:
+        u = best_s
+        w_axial = np.ones_like(best_s)
 
     r_eff = max(0.015, float(eff_radius))
     r_mult = 1.0 + 0.35 * u
@@ -189,7 +194,10 @@ def calculate_chain_polyline_weights(
         w_comb = float(peak_w) * w_axial * np.power(w_radial, pwr)
         w_comb = np.where(best_d_perp > r_taper, 0.0, w_comb)
 
-    w_arr = np.where(u > 0.001, np.clip(w_comb, 0.001, 1.0), 0.0)
+    if axial_falloff:
+        w_arr = np.where(u > 0.001, np.clip(w_comb, 0.001, 1.0), 0.0)
+    else:
+        w_arr = np.clip(w_comb, 0.0, 1.0)
     return sync_coincident_1d(world_pts, w_arr, tol=0.0005)
 
 

@@ -122,8 +122,7 @@ def rounded_bone_configs(configs):
     return [(*cfg[:4], *(round(value, 4) for value in cfg[4:])) for cfg in configs]
 
 
-def export_actor_anchors(export_dir, idx, positions, eligible):
-    """Pick a wide, non-collinear triangle outside the modder's physics region."""
+def _tracking_triangle(positions, eligible):
     import numpy as np
 
     candidates = np.flatnonzero(eligible & np.isfinite(positions).all(axis=1))
@@ -137,10 +136,48 @@ def export_actor_anchors(export_dir, idx, positions, eligible):
         c = int(areas.argmax())
         if areas[c] > 1e-10:
             indices = tuple(int(candidates[i]) for i in (a, b, c))
-    (Path(export_dir) / f"CustomPhysicsTrack_{idx}.buf").write_bytes(pack("<3I", *indices))
+    return indices
+
+
+def export_actor_anchors(export_dir, idx, positions, eligible, head_eligible=None):
+    """Keep the actor and optional head tracking samples independent."""
+    indices = _tracking_triangle(positions, eligible)
+    if head_eligible is not None:
+        indices += _tracking_triangle(positions, eligible & head_eligible)
+    (Path(export_dir) / f"CustomPhysicsTrack_{idx}.buf").write_bytes(pack(f"<{len(indices)}I", *indices))
 
 
 ACTOR_MOTION_HLSL = """
+float3 LiveToRestVector(float3 v, float time, uint boneCount)
+{
+    uint actor = boneCount * 8;
+    uint rows, stride;
+    PhysState.GetDimensions(rows, stride);
+    if (rows < actor + 24)
+        return v;
+    float4 live = PhysState[actor + 2];
+    float4 restX = PhysState[actor + 21];
+    if (restX.w < 0.5 || live.w < 0.5 || abs(time - live.x) > 0.04)
+        return v;
+    uint head = boneCount * (8 + 17) + 24;
+    bool headBasis = restX.w > 1.5 && rows >= head + 3;
+    float3 x = PhysState[headBasis ? head : actor + 4].xyz;
+    float3 y = PhysState[headBasis ? head + 1 : actor + 5].xyz;
+    return restX.xyz * dot(v, x) + PhysState[actor + 22].xyz * dot(v, y)
+         + PhysState[actor + 23].xyz * dot(v, cross(x, y));
+}
+
+float3 HeadTurnInRestFrame(float time, uint boneCount)
+{
+    uint head = boneCount * (8 + 17) + 24;
+    uint rows, stride;
+    PhysState.GetDimensions(rows, stride);
+    if (rows < head + 3)
+        return 0;
+    float4 turn = PhysState[head + 2];
+    return abs(time - turn.w) <= 0.0001 ? turn.xyz : 0;
+}
+
 // The tracker writes current and previous orthonormal frames after validating the sample.
 float3 StabilizeActorDelta(float3 measured, float3 root, float time, float dt, uint boneCount)
 {
@@ -255,11 +292,13 @@ def export_chain_frames(export_dir, idx, names, chains, world_to_buffer, props):
         params = get_bone_params(props, name)
         plugin = get_bone_plugin(params["bone_type"])
         gain = plugin.get_effective_strength(params) if plugin.scale_authored_chain_drive else 1.0
-        for i, point in enumerate(points):
-            position = world_to_buffer @ Vector(point)
-            metadata = (len(points) - 1, gain)
+        positions = [world_to_buffer @ Vector(point) for point in points]
+        lengths = [(b - a).length for a, b in zip(positions, positions[1:])]
+        metadata = (len(points) - 1, gain, plugin.chain_root_transition(params, lengths))
+        for i, position in enumerate(positions):
             payload.extend(pack("<4f", *position, metadata[i] if i < len(metadata) else 0))
-        payload.extend(bytes(16 * (MAX_SEGMENTS + 1 - len(points))))
+        for i in range(len(positions), MAX_SEGMENTS + 1):
+            payload.extend(pack("<4f", 0, 0, 0, metadata[i] if i < len(metadata) else 0))
     (Path(export_dir) / f"CustomPhysicsChainFrames_{idx}.buf").write_bytes(payload)
 
 
@@ -272,7 +311,7 @@ filename = CustomPhysics/CustomPhysicsChainFrames_{idx}.buf
 """
 
 
-CHAIN_SKINNING_HLSL = """
+CHAIN_FRAMES_HLSL = """
 StructuredBuffer<float4> ChainFrames : register(t58);
 
 uint ChainSegmentCount(uint bone, uint boneCount)
@@ -282,6 +321,58 @@ uint ChainSegmentCount(uint bone, uint boneCount)
     if (rows != boneCount * 9 + 1 || ChainFrames[0].x != 31711.0)
         return 0;
     return min(8u, (uint)ChainFrames[1 + bone * 9].w);
+}
+
+"""
+
+CHAIN_NODE_STATE_HLSL = """
+uint ChainNodeStateBase(uint bone)
+{
+    return NUM_BONES * 8 + 24 + bone * 17;
+}
+
+bool HasChainNodeState(uint bone)
+{
+    uint rows, stride;
+    PhysState.GetDimensions(rows, stride);
+    return rows >= ChainNodeStateBase(bone) + 17;
+}
+
+float3 ChainNodeOffset(uint bone, uint node)
+{
+    return PhysState[ChainNodeStateBase(bone) + 1 + node * 2].xyz;
+}
+"""
+
+CHAIN_SKINNING_HLSL = """
+bool ChainNodesReady(uint b)
+{
+    return HasChainNodeState(b) && PhysState[ChainNodeStateBase(b)].w == 2.0;
+}
+
+float4 AccumulateChainRotation(float4 parent, float3 angle)
+{
+    float magnitude = length(angle);
+    float halfAngle = magnitude * 0.5;
+    float4 local = float4(angle * (sin(halfAngle) / max(magnitude, 1e-8)), cos(halfAngle));
+    float3 v = parent.w * local.xyz + local.w * parent.xyz + cross(parent.xyz, local.xyz);
+    return normalize(float4(v, parent.w * local.w - dot(parent.xyz, local.xyz)));
+}
+
+float3 RigidChainDisplacement(uint b, uint count, float weight)
+{
+    uint base = 1 + b * 9;
+    float node = saturate(weight / PEAK_WEIGHT(b)) * count;
+    float4 rotation = float4(0, 0, 0, 1);
+    float3 shift = 0;
+    for (uint i = 0; i < count; ++i) {
+        float fraction = saturate(node - i);
+        if (fraction <= 0) break;
+        float3 edge = ChainFrames[base + i + 1].xyz - ChainFrames[base + i].xyz;
+        rotation = AccumulateChainRotation(rotation, ChainNodeOffset(b, i) * ChainFrames[base + 1].w);
+        shift += (RotateMorphVector(edge, rotation) - edge) * fraction;
+    }
+    return shift;
 }
 
 float3 SkinAuthoredChain(uint b, uint count, float weight, float3 position)
@@ -299,8 +390,19 @@ float3 SkinAuthoredChain(uint b, uint count, float weight, float3 position)
     float nearest = 3.402823e+38;
     uint selected = 0;
     float fraction = 0;
+    float selectedArc = 0;
     float3 radial = 0;
     float peak = PEAK_WEIGHT(b);
+#ifdef XXMI_WORLD_CHAIN_FOLLOW
+    uint followBase = 25 * NUM_BONES + 27 + 25 * b;
+    uint rows, stride;
+    PhysState.GetDimensions(rows, stride);
+    bool useFollow = false;
+    if (rows >= followBase + 25)
+        useFollow = PhysState[followBase].w == 1;
+#endif
+    bool useNodes = ChainNodesReady(b);
+    float4 parentRotation = float4(0, 0, 0, 1);
     for (uint s = 0; s < count; ++s) {
         float3 start = ChainFrames[base + s].xyz;
         float3 edge = ChainFrames[base + s + 1].xyz - start;
@@ -315,18 +417,28 @@ float3 SkinAuthoredChain(uint b, uint count, float weight, float3 position)
             nearest = metric;
             selected = s;
             fraction = u;
+            selectedArc = lengthSoFar + u * segmentLength;
             radial = offset;
         }
         lengthSoFar += segmentLength;
-        float3 drive = ChainFrames[base + 1].w *
-            ApplyBoneDisplacement(b, peak * saturate(lengthSoFar / totalLength), position);
-        float3 slope = (drive - previousDrive) / segmentLength;
-        slope -= axis * dot(axis, slope);
-        slope *= min(1.0, 0.7 / max(1e-12, length(slope)));
-        float3 direction = normalize(axis + slope);
-        rotations[s] = normalize(float4(cross(axis, direction), 1.0 + dot(axis, direction)));
-        posed[s + 1] = posed[s] + direction * segmentLength;
-        previousDrive = drive;
+        if (useNodes) {
+            parentRotation = AccumulateChainRotation(parentRotation, ChainNodeOffset(b, s) * ChainFrames[base + 1].w);
+#ifdef XXMI_WORLD_CHAIN_FOLLOW
+            if (useFollow) parentRotation = PhysState[followBase + 17 + s];
+#endif
+            rotations[s] = parentRotation;
+            posed[s + 1] = posed[s] + RotateMorphVector(edge, parentRotation);
+        } else {
+            float3 drive = ChainFrames[base + 1].w *
+                ApplyBoneDisplacement(b, peak * saturate(lengthSoFar / totalLength), position);
+            float3 slope = (drive - previousDrive) / segmentLength;
+            slope -= axis * dot(axis, slope);
+            slope *= min(1.0, 0.7 / max(1e-12, length(slope)));
+            float3 direction = normalize(axis + slope);
+            rotations[s] = normalize(float4(cross(axis, direction), 1.0 + dot(axis, direction)));
+            posed[s + 1] = posed[s] + direction * segmentLength;
+            previousDrive = drive;
+        }
     }
     float4 startRotation = rotations[selected];
     float4 endRotation = startRotation;
@@ -334,6 +446,17 @@ float3 SkinAuthoredChain(uint b, uint count, float weight, float3 position)
     if (selected + 1 < count) endRotation = normalize(endRotation + rotations[selected + 1]);
     float4 rotation = normalize(lerp(startRotation, endRotation, fraction));
     float3 center = lerp(posed[selected], posed[selected + 1], fraction);
-    return (center + RotateMorphVector(radial, rotation) - position) * saturate(weight / peak);
+    float transition = ChainFrames[base + 2].w;
+    float rootBlend = transition > 0 ? smoothstep(0.0, transition, selectedArc) : 1.0;
+    return (center + RotateMorphVector(radial, rotation) - position) * saturate(weight / peak) * rootBlend;
 }
 """
+
+
+def chain_motion_dispatch(plugin, fallback):
+    if not plugin.shader_chain_motion_call:
+        return fallback
+    return (
+        "if (HasChainNodeState(b) && ChainSegmentCount(b, NUM_BONES) > 0) { "
+        + plugin.shader_chain_motion_call + " } else { " + fallback + " }"
+    )

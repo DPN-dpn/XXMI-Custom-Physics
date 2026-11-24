@@ -41,6 +41,38 @@ float3 BONE_REST_ROOT(uint b) { return float3(asfloat(PhysicsConfig[3 + NUM_BONE
 float3 BONE_REST_TIP(uint b) { return float3(asfloat(PhysicsConfig[3 + NUM_BONES * 10 + b * 3 + 0]), asfloat(PhysicsConfig[3 + NUM_BONES * 10 + b * 3 + 1]), asfloat(PhysicsConfig[3 + NUM_BONES * 10 + b * 3 + 2])); }
 BoneConfig BONES(uint b) { BoneConfig cfg; cfg.root_idx = PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 0]; cfg.aux_idx = PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 1]; cfg.bone_type = PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 2]; cfg.chain_segs = PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 3]; cfg.stiff_k = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 4]); cfg.damp_c = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 5]); cfg.inertia_scale = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 6]); cfg.idle_scale = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 7]); cfg.speed = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 8]); cfg.whip_extra = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 9]); cfg.gravity_factor = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 10]); cfg.side_sign = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 11]); cfg.head_cancel = asfloat(PhysicsConfig[3 + NUM_BONES * 13 + b * 13 + 12]); return cfg; }
 
+
+StructuredBuffer<float4> ChainFrames : register(t58);
+
+uint ChainSegmentCount(uint bone, uint boneCount)
+{
+    uint rows, stride;
+    ChainFrames.GetDimensions(rows, stride);
+    if (rows != boneCount * 9 + 1 || ChainFrames[0].x != 31711.0)
+        return 0;
+    return min(8u, (uint)ChainFrames[1 + bone * 9].w);
+}
+
+
+
+uint ChainNodeStateBase(uint bone)
+{
+    return NUM_BONES * 8 + 24 + bone * 17;
+}
+
+bool HasChainNodeState(uint bone)
+{
+    uint rows, stride;
+    PhysState.GetDimensions(rows, stride);
+    return rows >= ChainNodeStateBase(bone) + 17;
+}
+
+float3 ChainNodeOffset(uint bone, uint node)
+{
+    return PhysState[ChainNodeStateBase(bone) + 1 + node * 2].xyz;
+}
+
+
 // 1. 바스트 모핑 본(가슴) 전용 물리 적분: 전후·상하 탄성 및 흉부 호흡
 void SimulateBust(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b, inout float3 prev_disp, inout float3 spring_vel) {
     float3 anim_vel = raw_vel / (1.0 + length(raw_vel) * 0.5);
@@ -378,6 +410,93 @@ void SimulateHairStrand(
     }
 }
 
+float3 LimitStrandVector(float3 value, float maxLength)
+{
+    return value * min(1.0, maxLength / max(length(value), 1e-8));
+}
+
+void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3 headTurn, float time,
+                         float dt, bool reset)
+{
+    uint count = ChainSegmentCount(bone, NUM_BONES);
+    if (count == 0 || !HasChainNodeState(bone))
+        return;
+
+    uint base = 1 + bone * 9;
+    uint state = ChainNodeStateBase(bone);
+    float4 last = PhysState[state];
+    float3 angles[8];
+    float3 angularVelocities[8];
+    float arcLengths[8];
+    float3 axes[8];
+    float totalLength = 0;
+    bool fresh = reset || last.w != 2.0;
+    for (uint i = 0; i < count; ++i) {
+        float3 edge = ChainFrames[base + i + 1].xyz - ChainFrames[base + i].xyz;
+        float segmentLength = max(length(edge), 1e-5);
+        axes[i] = edge / segmentLength;
+        totalLength += segmentLength;
+        arcLengths[i] = totalLength;
+        angles[i] = fresh ? 0 : ChainNodeOffset(bone, i);
+        angularVelocities[i] = fresh ? 0 : PhysState[state + 2 + i * 2].xyz;
+    }
+
+    float3 input = LimitStrandVector(inputVelocity, 8.0);
+    if (!fresh) {
+        float3 turn = LimitStrandVector(headTurn, 0.35) * saturate(cfg.inertia_scale);
+        for (uint joint = 0; joint < count; ++joint) {
+            float depth = arcLengths[joint] / max(totalLength, 1e-5);
+            float start = joint > 0 ? arcLengths[max(joint, 1u) - 1] : 0;
+            float share = (arcLengths[joint] - start) / max(totalLength, 1e-5);
+            float3 bendTurn = turn - axes[joint] * dot(axes[joint], turn);
+            angles[joint] -= bendTurn * (share * depth * 1.65);
+        }
+    }
+    float3 previous = fresh ? input : last.xyz;
+    float3 filtered = lerp(previous, input, 1.0 - exp(-14.0 * dt));
+    float3 acceleration = LimitStrandVector((filtered - previous) / dt, 18.0);
+    float3 airflow = -filtered / (1.0 + length(filtered) / 3.5);
+    float authoredOmega = max(1.0, sqrt(cfg.stiff_k));
+    float omegaBase = clamp(authoredOmega * 1.65, 7.0, 22.0);
+    float dampingRatio = clamp(cfg.damp_c / (2.0 * authoredOmega), 0.52, 1.15);
+    float subDt = dt * 0.25;
+    [unroll]
+    for (uint step = 0; step < 4; ++step) {
+        for (int index = (int)count - 1; index >= 0; --index) {
+            uint i = (uint)index;
+            float u = arcLengths[i] / max(totalLength, 1e-5);
+            float prevArc = i > 0 ? arcLengths[max(i, 1u) - 1] : 0;
+            float share = (arcLengths[i] - prevArc) / max(totalLength, 1e-5);
+            float omega = clamp(omegaBase * (1.22 - 0.72 * u), 3.0, 22.0);
+            float3 parent = 0;
+            if (i > 0)
+                parent = angles[i - 1];
+            float3 axis = axes[i];
+            float3 idle = float3(sin(time * 3.2 - u * 2.5), 0, cos(time * 2.1 - u * 2.5));
+            float3 bend = cross(axis, airflow * (0.54 * cfg.inertia_scale) + idle * (0.04 * cfg.idle_scale));
+            // Author weights already provide the root-to-tip falloff. Distribute
+            // drive by segment length and let joint response control follow-through.
+            float3 target = bend * (0.40 * share) + (parent - axis * dot(parent, axis)) * 0.24;
+            float3 torque = cross(axis, -acceleration) * cfg.inertia_scale * share * 0.85;
+            float3 force = (target - angles[i]) * omega * omega
+                         - angularVelocities[i] * (2 * omega * dampingRatio) + torque;
+            angularVelocities[i] = LimitStrandVector(angularVelocities[i] + force * subDt, 4.0);
+            float3 predicted = angles[i] + angularVelocities[i] * subDt;
+            float limit = min(0.32, share * 1.8);
+            angles[i] = LimitStrandVector(predicted, limit);
+            if (length(predicted) > limit) {
+                float3 outward = normalize(predicted);
+                angularVelocities[i] -= outward * max(0, dot(outward, angularVelocities[i]));
+            }
+        }
+    }
+    for (uint node = 0; node < count; ++node) {
+        PhysState[state + 1 + node * 2] = float4(angles[node], 0);
+        PhysState[state + 2 + node * 2] = float4(angularVelocities[node], 0);
+    }
+    PhysState[state] = float4(filtered, 2);
+}
+
 // 2. 힙 모핑 본(엉덩이) 전용 물리 적분: 절제된 진폭 + 비선형 콜라겐 경화(과도한 압축·인장 방지) + 보행 스윙->상하 리프트 변환
 void SimulateHip(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b, inout float3 prev_disp, inout float3 spring_vel) {
     float3 anim_vel = raw_vel / (1.0 + length(raw_vel) * 0.65);
@@ -408,6 +527,36 @@ void SimulateHip(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint 
 }
 
 
+
+float3 LiveToRestVector(float3 v, float time, uint boneCount)
+{
+    uint actor = boneCount * 8;
+    uint rows, stride;
+    PhysState.GetDimensions(rows, stride);
+    if (rows < actor + 24)
+        return v;
+    float4 live = PhysState[actor + 2];
+    float4 restX = PhysState[actor + 21];
+    if (restX.w < 0.5 || live.w < 0.5 || abs(time - live.x) > 0.04)
+        return v;
+    uint head = boneCount * (8 + 17) + 24;
+    bool headBasis = restX.w > 1.5 && rows >= head + 3;
+    float3 x = PhysState[headBasis ? head : actor + 4].xyz;
+    float3 y = PhysState[headBasis ? head + 1 : actor + 5].xyz;
+    return restX.xyz * dot(v, x) + PhysState[actor + 22].xyz * dot(v, y)
+         + PhysState[actor + 23].xyz * dot(v, cross(x, y));
+}
+
+float3 HeadTurnInRestFrame(float time, uint boneCount)
+{
+    uint head = boneCount * (8 + 17) + 24;
+    uint rows, stride;
+    PhysState.GetDimensions(rows, stride);
+    if (rows < head + 3)
+        return 0;
+    float4 turn = PhysState[head + 2];
+    return abs(time - turn.w) <= 0.0001 ? turn.xyz : 0;
+}
 
 // The tracker writes current and previous orthonormal frames after validating the sample.
 float3 StabilizeActorDelta(float3 measured, float3 root, float time, float dt, uint boneCount)
@@ -611,7 +760,8 @@ void UpdateMotion() {
                     float dt = clamp(raw_dt, 0.002, 0.04);
                     float3 delta = StabilizeActorDelta(curr_root - prev_root, curr_root, time, raw_dt, NUM_BONES);
 
-                    if (length(delta) > 0.25 || raw_dt < 0.0 || raw_dt > 0.15) {
+                    bool chain_reset = length(delta) > 0.25 || raw_dt < 0.0 || raw_dt > 0.15;
+                    if (chain_reset) {
                         delta = float3(0.0, 0.0, 0.0);
                         spring_vel = float3(0.0, 0.0, 0.0);
                         tip_vel = float3(0.0, 0.0, 0.0);
@@ -619,6 +769,8 @@ void UpdateMotion() {
                     }
 
                     float3 raw_vel = delta / dt;
+                    float3 chain_velocity = chain_reset ? 0 : LiveToRestVector(raw_vel, time, NUM_BONES);
+                    float3 chain_head_turn = chain_reset ? 0 : HeadTurnInRestFrame(time, NUM_BONES);
                     float sub_dt = dt * 0.25;
 
                     if (cfg.bone_type == 0) {
@@ -626,8 +778,8 @@ void UpdateMotion() {
                     }                     else if (cfg.bone_type == 1) {
                         SimulateHip(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel);
                     }                     else if (cfg.bone_type == 2) {
-                        float root_speed = length(raw_vel);
-SimulateHairStrand(cfg, raw_vel, time, sub_dt, b, -raw_vel / max(root_speed, 1e-3), saturate(root_speed * 0.40), 0.0, 0.0, prev_disp, spring_vel, tip_disp, tip_vel, d3, v3, wave_phase);
+                        if (HasChainNodeState(b) && ChainSegmentCount(b, NUM_BONES) > 0) { SimulateStrandNodes(cfg, b, chain_velocity, chain_head_turn, time, dt, chain_reset); } else { float root_speed = length(raw_vel);
+SimulateHairStrand(cfg, raw_vel, time, sub_dt, b, -raw_vel / max(root_speed, 1e-3), saturate(root_speed * 0.40), 0.0, 0.0, prev_disp, spring_vel, tip_disp, tip_vel, d3, v3, wave_phase); }
                     }                     else if (cfg.bone_type == 3) {
                         SimulateHairSheet(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel, tip_disp, tip_vel, d3, v3, wave_phase);
                     }                     else if (cfg.bone_type == 4) {
@@ -694,15 +846,34 @@ void ApplyMorphSwing(inout Vertex v, float4 real, float4 dual)
 
 
 
-StructuredBuffer<float4> ChainFrames : register(t58);
-
-uint ChainSegmentCount(uint bone, uint boneCount)
+bool ChainNodesReady(uint b)
 {
-    uint rows, stride;
-    ChainFrames.GetDimensions(rows, stride);
-    if (rows != boneCount * 9 + 1 || ChainFrames[0].x != 31711.0)
-        return 0;
-    return min(8u, (uint)ChainFrames[1 + bone * 9].w);
+    return HasChainNodeState(b) && PhysState[ChainNodeStateBase(b)].w == 2.0;
+}
+
+float4 AccumulateChainRotation(float4 parent, float3 angle)
+{
+    float magnitude = length(angle);
+    float halfAngle = magnitude * 0.5;
+    float4 local = float4(angle * (sin(halfAngle) / max(magnitude, 1e-8)), cos(halfAngle));
+    float3 v = parent.w * local.xyz + local.w * parent.xyz + cross(parent.xyz, local.xyz);
+    return normalize(float4(v, parent.w * local.w - dot(parent.xyz, local.xyz)));
+}
+
+float3 RigidChainDisplacement(uint b, uint count, float weight)
+{
+    uint base = 1 + b * 9;
+    float node = saturate(weight / PEAK_WEIGHT(b)) * count;
+    float4 rotation = float4(0, 0, 0, 1);
+    float3 shift = 0;
+    for (uint i = 0; i < count; ++i) {
+        float fraction = saturate(node - i);
+        if (fraction <= 0) break;
+        float3 edge = ChainFrames[base + i + 1].xyz - ChainFrames[base + i].xyz;
+        rotation = AccumulateChainRotation(rotation, ChainNodeOffset(b, i) * ChainFrames[base + 1].w);
+        shift += (RotateMorphVector(edge, rotation) - edge) * fraction;
+    }
+    return shift;
 }
 
 float3 SkinAuthoredChain(uint b, uint count, float weight, float3 position)
@@ -720,8 +891,19 @@ float3 SkinAuthoredChain(uint b, uint count, float weight, float3 position)
     float nearest = 3.402823e+38;
     uint selected = 0;
     float fraction = 0;
+    float selectedArc = 0;
     float3 radial = 0;
     float peak = PEAK_WEIGHT(b);
+#ifdef XXMI_WORLD_CHAIN_FOLLOW
+    uint followBase = 25 * NUM_BONES + 27 + 25 * b;
+    uint rows, stride;
+    PhysState.GetDimensions(rows, stride);
+    bool useFollow = false;
+    if (rows >= followBase + 25)
+        useFollow = PhysState[followBase].w == 1;
+#endif
+    bool useNodes = ChainNodesReady(b);
+    float4 parentRotation = float4(0, 0, 0, 1);
     for (uint s = 0; s < count; ++s) {
         float3 start = ChainFrames[base + s].xyz;
         float3 edge = ChainFrames[base + s + 1].xyz - start;
@@ -736,18 +918,28 @@ float3 SkinAuthoredChain(uint b, uint count, float weight, float3 position)
             nearest = metric;
             selected = s;
             fraction = u;
+            selectedArc = lengthSoFar + u * segmentLength;
             radial = offset;
         }
         lengthSoFar += segmentLength;
-        float3 drive = ChainFrames[base + 1].w *
-            ApplyBoneDisplacement(b, peak * saturate(lengthSoFar / totalLength), position);
-        float3 slope = (drive - previousDrive) / segmentLength;
-        slope -= axis * dot(axis, slope);
-        slope *= min(1.0, 0.7 / max(1e-12, length(slope)));
-        float3 direction = normalize(axis + slope);
-        rotations[s] = normalize(float4(cross(axis, direction), 1.0 + dot(axis, direction)));
-        posed[s + 1] = posed[s] + direction * segmentLength;
-        previousDrive = drive;
+        if (useNodes) {
+            parentRotation = AccumulateChainRotation(parentRotation, ChainNodeOffset(b, s) * ChainFrames[base + 1].w);
+#ifdef XXMI_WORLD_CHAIN_FOLLOW
+            if (useFollow) parentRotation = PhysState[followBase + 17 + s];
+#endif
+            rotations[s] = parentRotation;
+            posed[s + 1] = posed[s] + RotateMorphVector(edge, parentRotation);
+        } else {
+            float3 drive = ChainFrames[base + 1].w *
+                ApplyBoneDisplacement(b, peak * saturate(lengthSoFar / totalLength), position);
+            float3 slope = (drive - previousDrive) / segmentLength;
+            slope -= axis * dot(axis, slope);
+            slope *= min(1.0, 0.7 / max(1e-12, length(slope)));
+            float3 direction = normalize(axis + slope);
+            rotations[s] = normalize(float4(cross(axis, direction), 1.0 + dot(axis, direction)));
+            posed[s + 1] = posed[s] + direction * segmentLength;
+            previousDrive = drive;
+        }
     }
     float4 startRotation = rotations[selected];
     float4 endRotation = startRotation;
@@ -755,7 +947,9 @@ float3 SkinAuthoredChain(uint b, uint count, float weight, float3 position)
     if (selected + 1 < count) endRotation = normalize(endRotation + rotations[selected + 1]);
     float4 rotation = normalize(lerp(startRotation, endRotation, fraction));
     float3 center = lerp(posed[selected], posed[selected + 1], fraction);
-    return (center + RotateMorphVector(radial, rotation) - position) * saturate(weight / peak);
+    float transition = ChainFrames[base + 2].w;
+    float rootBlend = transition > 0 ? smoothstep(0.0, transition, selectedArc) : 1.0;
+    return (center + RotateMorphVector(radial, rotation) - position) * saturate(weight / peak) * rootBlend;
 }
 
 
@@ -779,6 +973,8 @@ void DeformVertex(uint i) {
             if (chain_count > 0 && !rigid) {
                 chain_disp += SkinAuthoredChain(b, chain_count, w, v.position);
                 chain_weight += saturate(w / PEAK_WEIGHT(b));
+            } else if (chain_count > 0 && ChainNodesReady(b)) {
+                total_disp += RigidChainDisplacement(b, chain_count, w);
             } else if (has_frames && MorphFrames[1 + b * 2].w > 1e-5) {
                 BlendMorphSwing(b, w, ApplyBoneDisplacement(b, 1.0, v.position), morph_real, morph_dual);
             } else {

@@ -136,3 +136,146 @@ APPLY_HAIR_STRAND_HLSL = """float3 ApplyDisp_HairStrand(uint b, float w, float3 
     return d_blend;
 }
 """
+
+
+SIMULATE_STRAND_NODES_HLSL = """
+float3 LimitStrandVector(float3 value, float maxLength)
+{
+    return value * min(1.0, maxLength / max(length(value), 1e-8));
+}
+
+#ifdef XXMI_WORLD_CHAIN_FOLLOW
+float4 Prod(float4 a,float4 b) {
+    return float4(a.w*b.xyz+b.w*a.xyz+cross(a.xyz,b.xyz),a.w*b.w-dot(a.xyz,b.xyz));
+}
+float4 Inv(float4 q){return float4(-q.xyz,q.w);}
+float4 ExpAngle(float3 a){float r=length(a);return float4(a*(r<1e-6?.5:sin(r*.5)/r),cos(r*.5));}
+float3 LogAngle(float4 q){if(q.w<0)q=-q;float r=length(q.xyz);return q.xyz*(r<1e-6?2:2*atan2(r,q.w)/r);}
+float4 FrameQuaternion(float3x3 m){
+    float4 d=float4(1+m[0][0]-m[1][1]-m[2][2],1-m[0][0]+m[1][1]-m[2][2],1-m[0][0]-m[1][1]+m[2][2],1+m[0][0]+m[1][1]+m[2][2]);
+    float3 s=float3(m[0][1]+m[1][0],m[0][2]+m[2][0],m[1][2]+m[2][1]);
+    float3 a=float3(m[2][1]-m[1][2],m[0][2]-m[2][0],m[1][0]-m[0][1]);
+    float k=max(max(d.x,d.y),max(d.z,d.w));
+    return normalize(k==d.w?float4(a,d.w):k==d.x?float4(d.x,s.x,s.y,a.x):k==d.y?float4(s.x,d.y,s.z,a.y):float4(s.y,s.z,d.z,a.z));
+}
+
+void UpdateStrandFollow(uint bone, uint base, uint count, float dt, bool fresh, float3 angles[8]) {
+    uint headSlot=25*NUM_BONES+24, objectSlot=8*NUM_BONES+13, restSlot=8*NUM_BONES+21;
+    uint extra=headSlot+3+25*bone;
+    uint rows, stride;
+    PhysState.GetDimensions(rows, stride);
+    if (rows < extra + 25) return;
+    PhysState[extra].w = (PhysState[headSlot+1].w > .5 && PhysState[restSlot].w == 2) ? PhysState[extra].w : 0;
+    float3 x=PhysState[headSlot].xyz,y=PhysState[headSlot+1].xyz;
+    float3x3 rest=float3x3(PhysState[restSlot].xyz,PhysState[restSlot+1].xyz,PhysState[restSlot+2].xyz);
+    float3x3 world=float3x3(PhysState[objectSlot].xyz,PhysState[objectSlot+1].xyz,PhysState[objectSlot+2].xyz);
+    if(PhysState[headSlot+1].w>.5 && PhysState[restSlot].w==2){
+      float4 head=FrameQuaternion(transpose(mul(mul(transpose(rest),float3x3(x,y,cross(x,y))),world)));
+      float4 q[8]; float3 v[8]; float4 drive[8];
+      for(uint j=0;j<count;j++){
+        q[j]=fresh || PhysState[extra].w==0?head:PhysState[extra+1+j];
+        v[j]=fresh || PhysState[extra].w==0?0:PhysState[extra+9+j].xyz;
+        drive[j]=ExpAngle(angles[j]*ChainFrames[base+1].w);
+      }
+      float h=dt/8;
+      for(uint step=0;step<8;step++){
+        q[0]=Prod(head,drive[0]);
+        for(int j=int(count)-1;j>=1;--j){
+          float3 error=LogAngle(Prod(Prod(q[j-1],drive[j]),Inv(q[j])));
+          float rate=29.0*rsqrt(1.0+0.45*float(j)/max(float(count-1),1.0)); v[j]+=(rate*rate*error-1.92*rate*v[j])*h;
+          q[j]=normalize(Prod(ExpAngle(v[j]*h),q[j]));
+        }
+      }
+      for(uint j=0;j<count;j++){
+        PhysState[extra+1+j]=q[j]; PhysState[extra+9+j]=float4(v[j],0);
+        PhysState[extra+17+j]=Prod(Inv(head),q[j]);
+      }
+      PhysState[extra]=float4(0,0,0,1);
+    }
+}
+#endif
+void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3 headTurn, float time,
+                         float dt, bool reset)
+{
+    uint count = ChainSegmentCount(bone, NUM_BONES);
+    if (count == 0 || !HasChainNodeState(bone))
+        return;
+
+    uint base = 1 + bone * 9;
+    uint state = ChainNodeStateBase(bone);
+    float4 last = PhysState[state];
+    float3 angles[8];
+    float3 angularVelocities[8];
+    float arcLengths[8];
+    float3 axes[8];
+    float totalLength = 0;
+    bool fresh = reset || last.w != 2.0;
+    for (uint i = 0; i < count; ++i) {
+        float3 edge = ChainFrames[base + i + 1].xyz - ChainFrames[base + i].xyz;
+        float segmentLength = max(length(edge), 1e-5);
+        axes[i] = edge / segmentLength;
+        totalLength += segmentLength;
+        arcLengths[i] = totalLength;
+        angles[i] = fresh ? 0 : ChainNodeOffset(bone, i);
+        angularVelocities[i] = fresh ? 0 : PhysState[state + 2 + i * 2].xyz;
+    }
+
+    float3 input = LimitStrandVector(inputVelocity, 8.0);
+    if (!fresh) {
+        float3 turn = LimitStrandVector(headTurn, 0.35) * saturate(cfg.inertia_scale);
+        for (uint joint = 0; joint < count; ++joint) {
+            float depth = arcLengths[joint] / max(totalLength, 1e-5);
+            float start = joint > 0 ? arcLengths[max(joint, 1u) - 1] : 0;
+            float share = (arcLengths[joint] - start) / max(totalLength, 1e-5);
+            float3 bendTurn = turn - axes[joint] * dot(axes[joint], turn);
+            angles[joint] -= bendTurn * (share * depth * 1.65);
+        }
+    }
+    float3 previous = fresh ? input : last.xyz;
+    float3 filtered = lerp(previous, input, 1.0 - exp(-14.0 * dt));
+    float3 acceleration = LimitStrandVector((filtered - previous) / dt, 18.0);
+    float3 airflow = -filtered / (1.0 + length(filtered) / 3.5);
+    float authoredOmega = max(1.0, sqrt(cfg.stiff_k));
+    float omegaBase = clamp(authoredOmega * 1.65, 7.0, 22.0);
+    float dampingRatio = clamp(cfg.damp_c / (2.0 * authoredOmega), 0.52, 1.15);
+    float subDt = dt * 0.25;
+    [unroll]
+    for (uint step = 0; step < 4; ++step) {
+        for (int index = (int)count - 1; index >= 0; --index) {
+            uint i = (uint)index;
+            float u = arcLengths[i] / max(totalLength, 1e-5);
+            float prevArc = i > 0 ? arcLengths[max(i, 1u) - 1] : 0;
+            float share = (arcLengths[i] - prevArc) / max(totalLength, 1e-5);
+            float omega = clamp(omegaBase * (1.22 - 0.72 * u), 3.0, 22.0);
+            float3 parent = 0;
+            if (i > 0)
+                parent = angles[i - 1];
+            float3 axis = axes[i];
+            float3 idle = float3(sin(time * 3.2 - u * 2.5), 0, cos(time * 2.1 - u * 2.5));
+            float3 bend = cross(axis, airflow * (0.54 * cfg.inertia_scale) + idle * (0.04 * cfg.idle_scale));
+            // Author weights already provide the root-to-tip falloff. Distribute
+            // drive by segment length and let joint response control follow-through.
+            float3 target = bend * (0.40 * share) + (parent - axis * dot(parent, axis)) * 0.24;
+            float3 torque = cross(axis, -acceleration) * cfg.inertia_scale * share * 0.85;
+            float3 force = (target - angles[i]) * omega * omega
+                         - angularVelocities[i] * (2 * omega * dampingRatio) + torque;
+            angularVelocities[i] = LimitStrandVector(angularVelocities[i] + force * subDt, 4.0);
+            float3 predicted = angles[i] + angularVelocities[i] * subDt;
+            float limit = min(0.32, share * 1.8);
+            angles[i] = LimitStrandVector(predicted, limit);
+            if (length(predicted) > limit) {
+                float3 outward = normalize(predicted);
+                angularVelocities[i] -= outward * max(0, dot(outward, angularVelocities[i]));
+            }
+        }
+    }
+#ifdef XXMI_WORLD_CHAIN_FOLLOW
+    UpdateStrandFollow(bone, base, count, dt, fresh, angles);
+#endif
+    for (uint node = 0; node < count; ++node) {
+        PhysState[state + 1 + node * 2] = float4(angles[node], 0);
+        PhysState[state + 2 + node * 2] = float4(angularVelocities[node], 0);
+    }
+    PhysState[state] = float4(filtered, 2);
+}
+"""

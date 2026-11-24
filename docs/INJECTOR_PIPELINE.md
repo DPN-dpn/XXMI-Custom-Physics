@@ -9,7 +9,7 @@
 | `CustomPhysicsMap_<idx>.buf` | 정점별 float32 웨이트 열 (N)개와 마지막 강체 플래그 |
 | `CustomPhysicsConfig_<idx>.buf` | 정점 수와 본 수, 프리셋별 변형 설정. SRMI는 모션 설정도 포함 |
 | `CustomPhysicsMotionConfig_<idx>.buf` | ZZMI의 모션 파라미터와 본별 앵커 |
-| `CustomPhysicsState_<idx>.buf` | 초기화된 상태 버퍼. 본당 float4 8개와 추적용 추가 영역 |
+| `CustomPhysicsState_<idx>.buf` | 초기화된 상태 버퍼. 본당 float4 8개, 추적용 추가 영역, 갈래형 사용 시 마디별 변위와 속도 저장 공간 |
 | `CustomPhysicsTrack_<idx>.buf` | 추적에 쓸 웨이트 없는 정점의 인덱스 3개 |
 | `CustomPhysicsMorphFrames_<idx>.buf` | 모핑 본의 뿌리, 길이와 회전 방향 |
 | `CustomPhysicsChainFrames_<idx>.buf` | 본별 헤어 마디 좌표와 드라이브 설정. 본당 float4 슬롯 9개 |

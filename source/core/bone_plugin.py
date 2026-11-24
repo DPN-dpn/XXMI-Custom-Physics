@@ -31,6 +31,7 @@ class BoneTypePlugin:
     preset_id = None
     preset_label = None
     follows_authored_chain: bool = False
+    shader_chain_motion_call = ""
     scale_authored_chain_drive: bool = False
     gimi_runtime_kind = None
     weight_input_fields = ()
@@ -103,6 +104,10 @@ class BoneTypePlugin:
     def get_effective_strength(cls, params: dict) -> float:
         """이 본 종류의 유효 물리 강도(strength)를 반환합니다."""
         return max(0.0, float(params.get("strength", 1.0)))
+
+    @classmethod
+    def chain_root_transition(cls, params, segment_lengths):
+        return 0.0
 
     @classmethod
     def draw_creation_buttons(cls, layout, props) -> None:

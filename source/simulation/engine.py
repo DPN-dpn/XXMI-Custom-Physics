@@ -16,7 +16,7 @@ from ..core import get_bone_plugin
 from ..bone.data import get_bone_params
 from ..bone.frames import swing_frame, to_game_axes
 from ..core.root_rotation import deform_positions, swing_transform
-from ..core.chain_skinning import deform_chain, pose_chain
+from ..core.chain_skinning import deform_chain, pose_chain, pose_joint_chain
 from .pose import restore_pose, update_pose
 
 # 다중 오브젝트 프리뷰 런타임 캐시
@@ -106,6 +106,7 @@ def _step_preview_ode(t, props, active_bones):
             _, rest = chains[bn]
             rest_root, rest_tip = Vector(rest[0]), Vector(rest[-1])
             params["chain_segments"] = len(rest) - 1
+            params["authored_chain"] = rest
         params["rest_root"] = rest_root
         params["rest_tip"] = rest_tip
         if side_sign is None:
@@ -132,6 +133,8 @@ def _step_preview_ode(t, props, active_bones):
 
         plugin = get_bone_plugin(btype)
         preview_vel = raw_vel * 0.8 if plugin.preview_uses_shader_coordinates else anim_vel
+        if plugin.shader_chain_motion_call and bn in chains:
+            preview_vel = raw_vel * 5.0
         disps_out[bn] = plugin.simulate_preview_step(
             b_st, preview_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt,
             stiff, damp, inertia, idle, speed, params
@@ -215,16 +218,20 @@ def preview_frame_handler(scene, depsgraph=None):
     chain_poses = {}
     for name, (segments, rest) in chains.items():
         meta = bone_meta[name]
-        lengths = np.linalg.norm(np.diff(rest, axis=0), axis=1)
-        fractions = np.cumsum(lengths) / lengths.sum()
-        drives = np.zeros_like(rest)
-        for i, u in enumerate(fractions, 1):
-            drives[i] = meta["plugin"].apply_preview_vertex_displacement(
-                float(u), meta["b_st"], meta["params"],
-            )
-        if meta["plugin"].scale_authored_chain_drive:
-            drives *= meta["strength"]
-        posed, rotations = pose_chain(rest, drives)
+        angles = meta["b_st"].get("chain_angles")
+        if angles is not None:
+            posed, rotations = pose_joint_chain(rest, angles * meta["strength"])
+        else:
+            lengths = np.linalg.norm(np.diff(rest, axis=0), axis=1)
+            fractions = np.cumsum(lengths) / lengths.sum()
+            drives = np.zeros_like(rest)
+            for i, u in enumerate(fractions, 1):
+                drives[i] = meta["plugin"].apply_preview_vertex_displacement(
+                    float(u), meta["b_st"], meta["params"],
+                )
+            if meta["plugin"].scale_authored_chain_drive:
+                drives *= meta["strength"]
+            posed, rotations = pose_chain(rest, drives)
         chain_states[name] = posed, rotations
         chain_poses.update(zip(segments, zip(posed, rotations)))
 
@@ -275,7 +282,17 @@ def preview_frame_handler(scene, depsgraph=None):
             for name, (indices, points, binding, weights) in odata["chain_bindings"].items():
                 posed, rotations = chain_states[name]
                 normalized = np.clip(weights / bone_meta[name]["peak_w"], 0, 1)
-                chain_offset[indices] += deform_chain(points, binding, posed, rotations, normalized)
+                meta = bone_meta[name]
+                rest = chains[name][1]
+                lengths = np.linalg.norm(np.diff(rest, axis=0), axis=1)
+                transition = meta["plugin"].chain_root_transition(meta["params"], lengths)
+                influence = normalized
+                if transition > 0:
+                    segment, t, _ = binding
+                    arc = np.r_[0, np.cumsum(lengths)][segment] + t * lengths[segment]
+                    root_blend = np.clip(arc / transition, 0, 1)
+                    influence = normalized * root_blend ** 2 * (3 - 2 * root_blend)
+                chain_offset[indices] += deform_chain(points, binding, posed, rotations, influence)
                 chain_weight[indices] += normalized
             chain_offset /= np.maximum(1, chain_weight[:, None])
             chain_offset = chain_offset @ np.asarray(world_to_local).T
@@ -297,9 +314,17 @@ def preview_frame_handler(scene, depsgraph=None):
                     continue
                 meta = bone_meta[bn]
                 if bn in chains:
-                    drive = meta["plugin"].apply_preview_vertex_displacement(
-                        min(1.0, w / meta["peak_w"]), meta["b_st"], meta["params"],
-                    )
+                    strength = min(1.0, w / meta["peak_w"])
+                    if "chain_angles" in meta["b_st"]:
+                        posed, _ = chain_states[bn]
+                        rest = chains[bn][1]
+                        step = strength * (len(rest) - 1)
+                        lower = min(int(step), len(rest) - 2)
+                        fraction = step - lower
+                        shift = posed - rest
+                        drive = Vector(shift[lower] * (1 - fraction) + shift[lower + 1] * fraction)
+                    else:
+                        drive = meta["plugin"].apply_preview_vertex_displacement(strength, meta["b_st"], meta["params"])
                     total_disp += world_to_local @ drive
                 elif meta["is_chain"]:
                     u_raw = min(1.0, w / meta["peak_w"])

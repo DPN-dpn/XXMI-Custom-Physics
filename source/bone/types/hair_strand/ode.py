@@ -179,3 +179,57 @@ def eval_hair_chain_vertex_disp(
     if right_vec is not None and fwd_vec is not None and up_vec is not None:
         return right_vec * d_local.x + fwd_vec * d_local.y + up_vec * d_local.z
     return d_local
+
+
+def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_turn=(0., 0., 0.)):
+    """Integrate one spring per authored node using the same coefficients as HLSL."""
+    import numpy as np
+
+    def limit(vector, limit_length):
+        return vector * min(1.0, limit_length / max(float(np.linalg.norm(vector)), 1e-8))
+
+    edges = np.diff(points, axis=0)
+    segment_lengths = np.linalg.norm(edges, axis=1)
+    axes = edges / segment_lengths[:, None]
+    lengths = np.cumsum(segment_lengths)
+    input_velocity = limit(np.asarray(world_velocity, dtype=np.float64), 8.0)
+    previous = state.get("filtered_chain_velocity", input_velocity)
+    filtered = previous + (input_velocity - previous) * (1.0 - math.exp(-14.0 * dt))
+    acceleration = limit((filtered - previous) / dt, 18.0)
+    state["filtered_chain_velocity"] = filtered
+    airflow = -filtered / (1.0 + np.linalg.norm(filtered) / 3.5)
+    fresh = "chain_angles" not in state
+    angles = state.setdefault("chain_angles", np.zeros_like(edges))
+    angular_velocities = state.setdefault("chain_angular_velocities", np.zeros_like(edges))
+    if not fresh:
+        turn = limit(np.asarray(head_turn, dtype=np.float64), 0.35) * min(1.0, config["inertia"])
+        depth = lengths / lengths[-1]
+        share = segment_lengths / lengths[-1]
+        bend_turn = turn - axes * (axes @ turn)[:, None]
+        angles -= bend_turn * (share * depth * 1.65)[:, None]
+    authored_omega = max(1.0, math.sqrt(config["stiff_k"]))
+    base = np.clip(authored_omega * 1.65, 7.0, 22.0)
+    damping = np.clip(config["damp_c"] / (2.0 * authored_omega), 0.52, 1.15)
+    inertia = config["inertia"]
+    sub_dt = dt * 0.25
+    for _ in range(4):
+        for index in range(len(lengths) - 1, -1, -1):
+            u = lengths[index] / lengths[-1]
+            share = segment_lengths[index] / lengths[-1]
+            omega = np.clip(base * (1.22 - 0.72 * u), 3.0, 22.0)
+            parent = angles[index - 1] if index else np.zeros(3)
+            axis = axes[index]
+            idle = np.array((math.sin(time * 3.2 - u * 2.5), -math.cos(time * 2.1 - u * 2.5), 0.0))
+            bend = np.cross(axis, airflow * (0.54 * inertia) + idle * (0.04 * config["idle"]))
+            target = bend * (0.40 * share) + (parent - axis * np.dot(parent, axis)) * 0.24
+            torque = np.cross(axis, -acceleration) * inertia * share * 0.85
+            force = (target - angles[index]) * omega ** 2 - angular_velocities[index] * (2.0 * omega * damping) + torque
+            angular_velocities[index] = limit(angular_velocities[index] + force * sub_dt, 4.0)
+            predicted = angles[index] + angular_velocities[index] * sub_dt
+            max_angle = min(0.32, share * 1.8)
+            angles[index] = limit(predicted, max_angle)
+            magnitude = np.linalg.norm(predicted)
+            if magnitude > max_angle:
+                outward = predicted / magnitude
+                angular_velocities[index] -= outward * max(0.0, np.dot(outward, angular_velocities[index]))
+    return Vector((0.0, 0.0, 0.0))

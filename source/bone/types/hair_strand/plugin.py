@@ -10,8 +10,8 @@ from ....utils import compute_density_invariant_geometric_center
 from ....core import BoneTypePlugin, register_bone_plugin
 from ....core.blend_remap import remap_blend_buffer_bones
 from .weighting import calculate_hair_chain_weights_vectorized
-from .ode import simulate_hair_ode, eval_hair_chain_vertex_disp
-from .hlsl import SIMULATE_HAIR_STRAND_HLSL, APPLY_HAIR_STRAND_HLSL
+from .ode import simulate_strand_nodes, simulate_hair_ode, eval_hair_chain_vertex_disp
+from .hlsl import SIMULATE_HAIR_STRAND_HLSL, APPLY_HAIR_STRAND_HLSL, SIMULATE_STRAND_NODES_HLSL
 from .operators import OPERATOR_CLASSES as _STRAND_OPERATORS
 
 
@@ -33,7 +33,6 @@ class HairStrandBonePlugin(BoneTypePlugin):
     follows_authored_chain = True
     scale_authored_chain_drive = True
     is_chain = True
-    weight_input_fields = ("stiffness", "hair_root_pin")
     is_morph_shell = False
     supports_pair_bridge = False
     supports_sheet_curtain = False
@@ -44,6 +43,7 @@ class HairStrandBonePlugin(BoneTypePlugin):
     requires_head_tracking = True
     preview_max_disp_scale = 0.45
     ingame_max_disp_scale = 0.75
+    shader_chain_motion_call = "SimulateStrandNodes(cfg, b, chain_velocity, chain_head_turn, time, dt, chain_reset);"
     shader_motion_call = "SimulateHairStrand(cfg, raw_vel, time, sub_dt, b, vanilla_dir, vanilla_stimulus, road_bounce, turn_rate, prev_disp, spring_vel, tip_disp, tip_vel, d3, v3, wave_phase);"
     srmi_motion_call = (
         "float root_speed = length(raw_vel);\n"
@@ -86,8 +86,8 @@ class HairStrandBonePlugin(BoneTypePlugin):
     def get_bone_item_annotations(cls) -> dict:
         return {
             "hair_root_pin": bpy.props.FloatProperty(
-                name="뿌리 고정 구간",
-                description="두피/매듭에서 흔들리지 않고 단단히 고정되는 비율입니다",
+                name="뿌리 연결 완화",
+                description="고정된 뿌리와 움직이는 첫 마디 사이를 부드럽게 연결합니다. 웨이트에는 반영되지 않습니다",
                 default=0.08, min=0.0, max=0.65, step=1, precision=2,
             ),
             "hair_swing": bpy.props.FloatProperty(
@@ -192,6 +192,11 @@ class HairStrandBonePlugin(BoneTypePlugin):
     @classmethod
     def get_effective_strength(cls, params: dict) -> float:
         return max(0.0, float(params.get("hair_swing", params.get("strength", 1.0))))
+
+    @classmethod
+    def chain_root_transition(cls, params, segment_lengths):
+        length = sum(segment_lengths) * float(params.get("hair_root_pin", 0.08))
+        return max(1e-5, min(length, float(segment_lengths[0]) * 0.40))
 
     @classmethod
     def draw_creation_buttons(cls, layout, props) -> None:
@@ -326,12 +331,7 @@ class HairStrandBonePlugin(BoneTypePlugin):
             eff_radius,
             falloff_p=b_params["falloff_power"],
             peak_w=b_params["peak_weight"],
-            stiffness=b_params.get("stiffness", 0.35),
-            hair_part="BACK",
-            root_pin=b_params.get("hair_root_pin", None),
             lock_registered=bool(b_params.get("lock_registered_verts", True)),
-            z_top_override=bentry.get("group_z_top"),
-            z_bot_override=bentry.get("group_z_bot"),
         )
 
     @classmethod
@@ -339,6 +339,12 @@ class HairStrandBonePlugin(BoneTypePlugin):
         cls, b_st, anim_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt,
         stiff, damp, inertia, idle, speed, params
     ):
+        if "authored_chain" in params:
+            return simulate_strand_nodes(
+                b_st, params["authored_chain"], anim_vel, t, sub_dt * 4,
+                cls.pack_shader_motion_config(params),
+                head_turn=Vector((roll_rate, 0, yaw_rate)) * (sub_dt * 4),
+            )
         return simulate_hair_ode(
             b_st, anim_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt,
             stiff, damp, inertia, idle, speed,
@@ -413,7 +419,7 @@ class HairStrandBonePlugin(BoneTypePlugin):
 
     @classmethod
     def get_shader_motion_hlsl(cls) -> str:
-        return SIMULATE_HAIR_STRAND_HLSL
+        return SIMULATE_HAIR_STRAND_HLSL + SIMULATE_STRAND_NODES_HLSL
 
     @classmethod
     def get_shader_vertex_hlsl(cls) -> str:
