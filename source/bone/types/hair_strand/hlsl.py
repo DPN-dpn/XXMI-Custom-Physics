@@ -177,6 +177,22 @@ void UpdateStrandFollow(uint bone, uint base, uint count, float dt, bool fresh, 
         v[j]=fresh || PhysState[extra].w==0?0:PhysState[extra+9+j].xyz;
         drive[j]=ExpAngle(angles[j]*ChainFrames[base+1].w);
       }
+      // Transport the excess attachment rotation during abrupt changes of reference frame.
+      // Ordinary turns still propagate from the root through the simulated joints.
+      if (!fresh && PhysState[extra].w > 0) {
+          float4 previousHead = Prod(q[0], Inv(PhysState[extra+17]));
+          float3 stepAngle = LogAngle(Prod(head, Inv(previousHead)));
+          float magnitude = length(stepAngle);
+          // Scale the angular allowance with elapsed time, including at high frame rates.
+          float allowance = 10.0 * dt;
+          if (magnitude > allowance) {
+              float4 transport = ExpAngle(stepAngle * (1.0 - allowance / magnitude));
+              for (uint segment = 1; segment < count; ++segment) {
+                  q[segment] = Prod(transport, q[segment]);
+                  v[segment] = Prod(Prod(transport, float4(v[segment], 0)), Inv(transport)).xyz;
+              }
+          }
+      }
       float h=dt/8;
       for(uint step=0;step<8;step++){
         q[0]=Prod(head,drive[0]);

@@ -27,11 +27,20 @@ void TrackObjectFrame(uint slot, float time)
 
     float4 last = PhysState[slot];
     float dt = time - last.x;
-    if (last.w > 0.5 && abs(dt) <= 0.0005)
-        return;
 
     float4x4 world = float4x4(ObjectToWorld[0], ObjectToWorld[1], ObjectToWorld[2], ObjectToWorld[3]);
     float4x4 inverse = float4x4(WorldToObject[0], WorldToObject[1], WorldToObject[2], WorldToObject[3]);
+    // Some passes carry the character transform followed by identity rather than its inverse.
+    bool identityTail = true;
+    [unroll]
+    for (uint row = 0; row < 4; ++row)
+        identityTail = identityTail && all(abs(inverse[row] - float4(row==0,row==1,row==2,row==3)) < 0.0001);
+    if (identityTail) {
+        float3x3 basis = (float3x3)world;
+        float3x3 invBasis = transpose(basis);
+        inverse = float4x4(float4(invBasis[0],0), float4(invBasis[1],0), float4(invBasis[2],0),
+                           float4(-mul(world[3].xyz, invBasis),1));
+    }
     float4x4 product = mul(world, inverse);
     bool valid = all(isfinite(world[3])) && abs(world[3].w - 1) < 0.001;
     [unroll]
@@ -48,6 +57,12 @@ void TrackObjectFrame(uint slot, float time)
 
     float4x4 previous = float4x4(PhysState[slot + 1], PhysState[slot + 2],
                                 PhysState[slot + 3], PhysState[slot + 4]);
+    bool locked = last.w > 1.5 && dt >= 0 && dt < 0.15;
+    if (locked && !identityTail && (distance(world[3].xyz,previous[3].xyz) > 0.35 ||
+        dot(world[0].xyz,previous[0].xyz) < 0.8 || dot(world[1].xyz,previous[1].xyz) < 0.8))
+        return;
+    if (last.w > 0.5 && abs(dt) <= 0.0005 && (!identityTail || locked))
+        return;
     bool continuous = last.w > 0.5 && dt >= 0.002 && dt <= 0.15 &&
         length(world[3].xyz - previous[3].xyz) < 0.25;
     [unroll]
@@ -57,7 +72,7 @@ void TrackObjectFrame(uint slot, float time)
         float4 identityRow = float4(i == 0, i == 1, i == 2, i == 3);
         PhysState[slot + 5 + i] = continuous ? identityRow - previousLocal : 0;
     }
-    PhysState[slot] = float4(time, dt, continuous ? 1 : 0, 1);
+    PhysState[slot] = float4(time, dt, continuous ? 1 : 0, (identityTail || locked) ? 2 : 1);
 }
 #endif
 

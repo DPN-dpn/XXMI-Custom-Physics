@@ -297,6 +297,13 @@ void main() {{
             init_flag  = 1.0;
         }} else {{
             float raw_dt = time - prev_time;
+            // Resume from the last visible pose after a short rendering stall.
+            // Drop the missed sample instead of treating it as motion or an initialization.
+            if (world_chain && raw_dt > 0.15 && raw_dt <= 0.5) {{
+                PhysState[base_slot + 1] = float4(spring_vel, time);
+                PhysState[base_slot + 2] = float4(curr_root, init_flag);
+                continue;
+            }}
             if (abs(raw_dt) > 0.0005) {{
                 float dt = clamp(raw_dt, 0.002, 0.04);
                 float3 delta = StabilizeActorDelta(curr_root - prev_root, curr_root, time, raw_dt, NUM_BONES);
