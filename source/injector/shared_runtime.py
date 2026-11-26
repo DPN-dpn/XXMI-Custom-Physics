@@ -139,11 +139,33 @@ def _tracking_triangle(positions, eligible):
     return indices
 
 
-def export_actor_anchors(export_dir, idx, positions, eligible, head_eligible=None):
+def _rigid_head_triangle(positions, eligible, blend_file):
+    import numpy as np
+
+    skin = np.fromfile(blend_file, dtype="<f4")
+    if skin.size != len(positions) * 8:
+        return None
+    skin = skin.reshape(-1, 8)
+    weights = skin[:, :4]
+    lane = weights.argmax(axis=1)
+    rows = np.arange(len(skin))
+    pure = eligible & (weights[rows, lane] >= 0.99999)
+    indices = skin[:, 4:].copy().view("<u4")[rows, lane]
+    bones, counts = np.unique(indices[pure], return_counts=True)
+    for bone in bones[np.argsort(-counts, kind="stable")]:
+        triangle = _tracking_triangle(positions, pure & (indices == bone))
+        if len(set(triangle)) == 3:
+            return triangle
+    return None
+
+
+def export_actor_anchors(export_dir, idx, positions, eligible, head_eligible=None, blend_file=None):
     """Keep the actor and optional head tracking samples independent."""
     indices = _tracking_triangle(positions, eligible)
     if head_eligible is not None:
-        indices += _tracking_triangle(positions, eligible & head_eligible)
+        region = eligible & head_eligible
+        rigid = _rigid_head_triangle(positions, region, blend_file) if blend_file else None
+        indices += rigid or _tracking_triangle(positions, region)
     (Path(export_dir) / f"CustomPhysicsTrack_{idx}.buf").write_bytes(pack(f"<{len(indices)}I", *indices))
 
 

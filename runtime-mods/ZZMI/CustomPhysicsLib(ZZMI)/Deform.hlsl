@@ -35,7 +35,6 @@ uint ChainSegmentCount(uint bone, uint boneCount)
 }
 
 
-
 #define XXMI_WORLD_CHAIN_FOLLOW 1
 
 uint ChainNodeStateBase(uint bone)

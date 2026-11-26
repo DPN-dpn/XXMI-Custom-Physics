@@ -1,3 +1,4 @@
+from ..bone.data import physical_bone_items
 import os
 from ..bone.data import get_bone_params
 from .ini_parser import _clean_injected_lines, backup_ini_file
@@ -29,7 +30,7 @@ def export_vertex_physics_config_srmi(export_dir, idx, vertex_count, props, peak
     """
     from ..core import get_bone_plugin, get_all_bone_plugins
 
-    active_bones = [it.name for it in getattr(props, "bone_items", []) if it.name.strip()]
+    active_bones = [it.name for it in physical_bone_items(props) if it.name.strip()]
     num_bones = max(1, len(active_bones))
 
     if root_indices is None or len(root_indices) == 0:

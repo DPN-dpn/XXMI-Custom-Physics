@@ -20,7 +20,9 @@ class PhysicsRegions:
         self.bone_keys = {}
         self.rigid_by_object = {}
         for column, name in enumerate(names):
-            by_object = get_bone_data(get_bone_item(props, name))
+            item = get_bone_item(props, name)
+            # A subchain may share its owner's registered region with neighboring chains.
+            by_object = get_bone_data(getattr(item, "region_owner", item))
             if not any(by_object.values()):
                 continue
             keys = self.bone_keys.setdefault(name, {})

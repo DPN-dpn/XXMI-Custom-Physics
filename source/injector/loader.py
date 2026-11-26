@@ -1,3 +1,4 @@
+from ..bone.data import physical_bone_items
 import os
 import re
 import json
@@ -221,7 +222,7 @@ def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
     if gimi_target:
         from .gimi_blender import saved_weight_pairs
 
-        pairs = saved_weight_pairs(mod_folder, ini_path, [slot.name for slot in props.bone_items if slot.name.strip()])
+        pairs = saved_weight_pairs(mod_folder, ini_path, [slot.name for slot in physical_bone_items(props) if slot.name.strip()])
 
     # 2. 본 데이터가 JSON에 없는 경우 Map.buf와 Position.buf로부터 역추정
     if not bones_data and pairs:
@@ -287,7 +288,7 @@ def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
             eb.head_radius = radius
             eb.tail_radius = radius * 0.7
             eb.envelope_distance = radius * 1.4
-            b_item = next((it for it in props.bone_items if it.name == bname), None)
+            b_item = next((it for it in physical_bone_items(props) if it.name == bname), None)
             eb["xxmi_bone_type"] = b_item.bone_type if b_item else "MORPH"
             eb["xxmi_side"] = "L" if (".L" in bname or "왼" in bname) else "R"
 
@@ -299,7 +300,7 @@ def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
     restored_mesh_names = []
     if pairs:
         pair_caches = []
-        slots = [slot for slot in props.bone_items if slot.name.strip()]
+        slots = [slot for slot in physical_bone_items(props) if slot.name.strip()]
         recovered_by_slot = [{} for _ in slots]
         all_rigid_verts = {}
 

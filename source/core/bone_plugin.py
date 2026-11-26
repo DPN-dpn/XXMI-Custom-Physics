@@ -37,6 +37,18 @@ class BoneTypePlugin:
     weight_input_fields = ()
     is_morph_shell: bool = False    # 다층 쉘 방사형 비침투 배리어(속살-겉옷) 적용 대상 여부
     supports_pair_bridge: bool = False      # 대칭/인접 쌍(좌·우 가슴, 좌·우 엉덩이) 브릿지 블렌딩 여부
+    @classmethod
+    def update_registered_region(cls, item, data):
+        pass
+
+    @classmethod
+    def physical_items(cls, item):
+        return (item,)
+
+    @classmethod
+    def curtain_group_key(cls, item):
+        return None
+
     supports_sheet_curtain: bool = False    # 다중 줄(Column) 연속 커튼 Partition of Unity 블렌딩 여부
     auto_split_lr_on_add: bool = False      # [+] 추가 시 좌/우 양쪽 선택이면 자동으로 2개 분할 여부
     redirect_add_operator_idname: str = ""  # [+] 추가 시 대신 실행할 전용 오퍼레이터 bl_idname

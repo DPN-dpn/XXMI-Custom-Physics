@@ -1,3 +1,4 @@
+from ..bone.data import physical_bone_items
 import bpy
 from mathutils import Vector
 from ..utils import (
@@ -84,7 +85,7 @@ def get_rig_bone_info(rig):
             r_scale = 1.15
             props = getattr(bpy.context.scene, "xxmi_custom_physics_props", None) if bpy.context else None
             if props and hasattr(props, "bone_items"):
-                for it in props.bone_items:
+                for it in physical_bone_items(props):
                     if it.name.lower() == bname.lower():
                         r_scale = max(0.2, float(getattr(it, "radius_scale", 1.15)))
                         break
@@ -162,6 +163,12 @@ def sync_slot_bone_to_rig(context, item, is_initial_create=False):
     XXMI_Physics_Rig 내의 해당 본(단일 모핑 본 또는 다관절 체인)을 생성/갱신합니다.
     """
     from .types import get_bone_plugin
+
+    parts = get_bone_plugin(item.bone_type).physical_items(item)
+    if parts and parts[0] is not item:
+        for part in parts:
+            sync_slot_bone_to_rig(context, part)
+        return parts[0].name
 
     data = get_bone_data(item)
     if not data:

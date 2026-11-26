@@ -12,7 +12,7 @@ SRMI_BLEND = r"resource\srmi\blendbuffer"
 
 
 def export_skinning_overrides(directory, idx, game, section, ini_sections, buffer_files,
-                              positions, weights, peaks, roots, disable_slots):
+                              positions, weights, peaks, roots, disable_slots, support_groups=None):
     columns = np.column_stack(weights)
     normalized = columns / np.maximum(peaks, 0.05)
     disabled = np.zeros(len(peaks), dtype=bool)
@@ -41,7 +41,7 @@ def export_skinning_overrides(directory, idx, game, section, ini_sections, buffe
 
         source_path = (Path(directory).parent / filename).resolve()
         if source_path not in generated:
-            replacement = native_skinning_override(source_path.read_bytes(), positions, slots, roots, unaffected)
+            replacement = native_skinning_override(source_path.read_bytes(), positions, slots, roots, unaffected, support_groups)
             stem = f"CustomPhysicsNativeSkin_{idx}_{len(generated)}"
             generated[source_path] = stem, replacement
         stem, _ = generated[source_path]

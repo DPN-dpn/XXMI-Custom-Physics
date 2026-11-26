@@ -10,6 +10,10 @@ class XXMI_UL_bone_items(bpy.types.UIList):
         bicon = plugin.icon
         blabel = plugin.preset_label or plugin.format_list_tag(item)
 
+        parts = plugin.physical_items(item)
+        if len(parts) > 1:
+            blabel += f" · {len(parts)}줄"
+
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             row = layout.row(align=True)
             row.label(text="", icon=bicon)

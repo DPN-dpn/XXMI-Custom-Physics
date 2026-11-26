@@ -103,8 +103,17 @@ def set_bone_data(item, data):
     """BoneItem의 JSON 문자열 데이터를 갱신하고 정점 수를 동기화합니다."""
     if not item:
         return
+    from .types import get_bone_plugin
+    if get_bone_data(item) != data:
+        get_bone_plugin(item.bone_type).update_registered_region(item, data)
     item.data_json = json.dumps(data)
     item.vert_count = sum(len(v) for v in data.values())
+
+
+def physical_bone_items(props):
+    from .types import get_bone_plugin
+    return [part for slot in getattr(props, "bone_items", ())
+            for part in get_bone_plugin(slot.bone_type).physical_items(slot)]
 
 
 def get_bone_item(props, bname):
@@ -113,14 +122,14 @@ def get_bone_item(props, bname):
         return None
 
     b_lower = bname.lower()
-    for item in props.bone_items:
+    for item in physical_bone_items(props):
         if item.name.lower() == b_lower:
             return item
 
     # XXMI_ 접두사가 붙어있는 경우 제거 후 검색
     if b_lower.startswith("xxmi_"):
         stripped = b_lower[5:]
-        for item in props.bone_items:
+        for item in physical_bone_items(props):
             if item.name.lower() == stripped:
                 return item
 

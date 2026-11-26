@@ -66,7 +66,7 @@ def remap_blend_buffer_bones(
 NATIVE_BLEND_STRIDE = 32
 
 
-def native_skinning_override(original, positions, dominant_slots, roots, unaffected):
+def native_skinning_override(original, positions, dominant_slots, roots, unaffected, support_groups=None):
     """Bind selected vertices to the dominant native support near each authored root."""
     import numpy as np
 
@@ -76,6 +76,8 @@ def native_skinning_override(original, positions, dominant_slots, roots, unaffec
     source = np.frombuffer(original, dtype=dtype)
     result = source.copy()
     valid = np.isfinite(source["weights"]).all(axis=1) & (source["weights"].sum(axis=1) > 1e-5)
+    group_votes = {}
+    slots_by_group = {}
     for slot in np.unique(dominant_slots[dominant_slots >= 0]):
         distance = np.linalg.norm(positions - roots[slot], axis=1)
         candidates = np.flatnonzero(valid & unaffected & (distance <= 0.12))
@@ -90,8 +92,17 @@ def native_skinning_override(original, positions, dominant_slots, roots, unaffec
         scores = source["weights"][samples] / np.maximum(distance[samples, None], 0.002)
         bones, groups = np.unique(source["bones"][samples], return_inverse=True)
         totals = np.bincount(groups.ravel(), weights=scores.ravel())
-        support_bone = bones[totals.argmax()]
-        region = dominant_slots == slot
+        # Each root gets an equal vote in its sheet's native attachment.
+        group = support_groups[slot] if support_groups is not None else slot
+        slots_by_group.setdefault(group, []).append(slot)
+        votes = group_votes.setdefault(group, {})
+        for bone, share in zip(bones, totals / totals.sum()):
+            votes[bone] = votes.get(bone, 0.0) + share
+
+    for group, slots in slots_by_group.items():
+        votes = group_votes[group]
+        support_bone = max(sorted(votes), key=votes.get)
+        region = np.isin(dominant_slots, slots)
         result["weights"][region] = (1, 0, 0, 0)
         result["bones"][region] = (support_bone,) * 4
     return result.tobytes()

@@ -61,7 +61,6 @@ uint ChainSegmentCount(uint bone, uint boneCount)
 }
 
 
-
 #define XXMI_WORLD_CHAIN_FOLLOW 1
 
 uint ChainNodeStateBase(uint bone)
@@ -778,7 +777,7 @@ void main() {
         float3 v3         = s6.xyz;
 
         BoneConfig cfg = BONES(b);
-        bool world_chain = HasChainNodeState(b) && (cfg.bone_type == 2)
+        bool world_chain = HasChainNodeState(b) && (cfg.bone_type == 3 || cfg.bone_type == 2)
             && ChainSegmentCount(b, NUM_BONES) > 0;
         // Shadow draws can reach Motion before Track sees this frame's valid transform.
         if (world_chain && !CurrentObjectFrame(time)) continue;
@@ -837,7 +836,7 @@ void main() {
                 }                 else if (cfg.bone_type == 2) {
                     if (HasChainNodeState(b) && ChainSegmentCount(b, NUM_BONES) > 0) { SimulateStrandNodes(cfg, b, chain_velocity, chain_head_turn, time, dt, chain_reset); } else { SimulateHairStrand(cfg, raw_vel, time, sub_dt, b, vanilla_dir, vanilla_stimulus, road_bounce, turn_rate, prev_disp, spring_vel, tip_disp, tip_vel, d3, v3, wave_phase); }
                 }                 else if (cfg.bone_type == 3) {
-                    SimulateHairSheet(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel, tip_disp, tip_vel, d3, v3, wave_phase);
+                    if (HasChainNodeState(b) && ChainSegmentCount(b, NUM_BONES) > 0) { SimulateStrandNodes(cfg, b, chain_velocity, chain_head_turn, time, dt, chain_reset); } else { SimulateHairSheet(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel, tip_disp, tip_vel, d3, v3, wave_phase); }
                 }                 else if (cfg.bone_type == 4) {
                     SimulateHairBun(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel);
                 }                 else if (cfg.bone_type == 5) {

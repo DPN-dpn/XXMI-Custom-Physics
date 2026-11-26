@@ -850,7 +850,7 @@ void UpdateMotion() {
                         if (HasChainNodeState(b) && ChainSegmentCount(b, NUM_BONES) > 0) { SimulateStrandNodes(cfg, b, chain_velocity, chain_head_turn, time, dt, chain_reset); } else { float root_speed = length(raw_vel);
 SimulateHairStrand(cfg, raw_vel, time, sub_dt, b, -raw_vel / max(root_speed, 1e-3), saturate(root_speed * 0.40), 0.0, 0.0, prev_disp, spring_vel, tip_disp, tip_vel, d3, v3, wave_phase); }
                     }                     else if (cfg.bone_type == 3) {
-                        SimulateHairSheet(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel, tip_disp, tip_vel, d3, v3, wave_phase);
+                        if (HasChainNodeState(b) && ChainSegmentCount(b, NUM_BONES) > 0) { SimulateStrandNodes(cfg, b, chain_velocity, chain_head_turn, time, dt, chain_reset); } else { SimulateHairSheet(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel, tip_disp, tip_vel, d3, v3, wave_phase); }
                     }                     else if (cfg.bone_type == 4) {
                         SimulateHairBun(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel);
                     }                     else if (cfg.bone_type == 5) {
@@ -963,6 +963,14 @@ float3 SkinAuthoredChain(uint b, uint count, float weight, float3 position)
     float selectedArc = 0;
     float3 radial = 0;
     float peak = PEAK_WEIGHT(b);
+#ifdef XXMI_WORLD_CHAIN_FOLLOW
+    uint followBase = 25 * NUM_BONES + 27 + 25 * b;
+    uint rows, stride;
+    PhysState.GetDimensions(rows, stride);
+    bool useFollow = false;
+    if (rows >= followBase + 25)
+        useFollow = PhysState[followBase].w == 1;
+#endif
     bool useNodes = ChainNodesReady(b);
     float4 parentRotation = float4(0, 0, 0, 1);
     for (uint s = 0; s < count; ++s) {
@@ -985,6 +993,9 @@ float3 SkinAuthoredChain(uint b, uint count, float weight, float3 position)
         lengthSoFar += segmentLength;
         if (useNodes) {
             parentRotation = AccumulateChainRotation(parentRotation, ChainNodeOffset(b, s) * ChainFrames[base + 1].w);
+#ifdef XXMI_WORLD_CHAIN_FOLLOW
+            if (useFollow) parentRotation = PhysState[followBase + 17 + s];
+#endif
             rotations[s] = parentRotation;
             posed[s + 1] = posed[s] + RotateMorphVector(edge, parentRotation);
         } else {
@@ -998,6 +1009,11 @@ float3 SkinAuthoredChain(uint b, uint count, float weight, float3 position)
             posed[s + 1] = posed[s] + direction * segmentLength;
             previousDrive = drive;
         }
+    }
+    // q and -q describe the same pose. Align adjacent segments before blending.
+    for (uint joint = 1; joint < count; ++joint) {
+        if (dot(rotations[joint - 1], rotations[joint]) < 0)
+            rotations[joint] = -rotations[joint];
     }
     float4 startRotation = rotations[selected];
     float4 endRotation = startRotation;

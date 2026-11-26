@@ -2,6 +2,9 @@
 Hair Sheet ('HAIR_SHEET') - N줄 분할 와이드 헤어 생성 오퍼레이터
 """
 
+import json
+from uuid import uuid4
+
 import bpy
 import numpy as np
 
@@ -17,6 +20,34 @@ from ...data import (
 from ...rig import (
     sync_slot_bone_to_rig,
 )
+
+
+def split_columns(obj_sel_map, n_cols):
+    if not obj_sel_map or not any(indices for indices, _ in obj_sel_map.values()):
+        return [{} for _ in range(n_cols)]
+    pts_np = np.asarray([[float(p[0]), float(p[1]), float(p[2])] for indices, coords in obj_sel_map.values() for p in coords[indices]], dtype=np.float64)
+    x_min, x_max = float(pts_np[:, 0].min()), float(pts_np[:, 0].max())
+    x_span = max(1e-4, x_max - x_min)
+    col_width = x_span / n_cols
+    seam_overlap = col_width * 0.06
+
+    columns = []
+    for ci in range(n_cols):
+        hi_x = x_max - ci * col_width + (seam_overlap if ci > 0 else 1e-4)
+        lo_x = x_max - (ci + 1) * col_width - (seam_overlap if ci < n_cols - 1 else 1e-4)
+        col_data = {}
+        for obj, (sel_indices, w_arr) in obj_sel_map.items():
+            vis_col = [
+                vi for vi in sel_indices
+                if vi < len(w_arr) and (lo_x <= float(w_arr[vi][0]) <= hi_x)
+            ]
+            if vis_col:
+                col_data[obj.name] = vis_col
+
+
+        columns.append(col_data)
+
+    return columns
 
 
 def _init_sheet_slot(item, props):
@@ -80,40 +111,28 @@ class XXMI_OT_bone_item_add_hair_sheet(bpy.types.Operator):
             self.report({'WARNING'}, "에디트 모드에서 분할할 넓은 헤어 영역의 정점들을 충분히 선택해주세요.")
             return {'CANCELLED'}
 
-        pts_np = np.asarray([[float(p[0]), float(p[1]), float(p[2])] for p in all_sel_pts], dtype=np.float64)
-        x_min, x_max = float(pts_np[:, 0].min()), float(pts_np[:, 0].max())
-        x_span = max(1e-4, x_max - x_min)
-        col_width = x_span / n_cols
-        seam_overlap = col_width * 0.06
+        columns = [col for col in split_columns(obj_sel_map, n_cols)
+                   if sum(map(len, col.values())) >= 4]
+        if not columns:
+            self.report({'WARNING'}, "각 가로 줄에 본을 만들 정점이 부족합니다.")
+            if was_edit:
+                bpy.ops.object.mode_set(mode='EDIT')
+            return {'CANCELLED'}
 
-        created_names = []
-        for ci in range(n_cols):
-            hi_x = x_max - ci * col_width + (seam_overlap if ci > 0 else 1e-4)
-            lo_x = x_max - (ci + 1) * col_width - (seam_overlap if ci < n_cols - 1 else 1e-4)
-            col_data = {}
-            for obj, (sel_indices, w_arr) in obj_sel_map.items():
-                vis_col = [
-                    vi for vi in sel_indices
-                    if vi < len(w_arr) and (lo_x <= float(w_arr[vi][0]) <= hi_x)
-                ]
-                if vis_col:
-                    col_data[obj.name] = vis_col
-
-            if sum(len(v) for v in col_data.values()) < 4:
-                continue
-
-            item = props.bone_items.add()
-            _init_sheet_slot(item, props)
-            vg_target_name = f"XXMI_{item.name}"
-            for oname, vis in col_data.items():
-                o = bpy.data.objects.get(oname)
-                if o and o.type == 'MESH' and vis:
-                    vg = o.vertex_groups.get(vg_target_name) or o.vertex_groups.new(name=vg_target_name)
-                    vg.add(vis, 0.05, 'REPLACE')
-            set_bone_data(item, col_data)
-            sync_slot_bone_to_rig(context, item, is_initial_create=True)
-            created_names.append(item.name)
-
+        item = props.bone_items.add()
+        _init_sheet_slot(item, props)
+        item.sheet_group_id = uuid4().hex
+        # Stable column identifiers survive slot renames and are used by exported buffers.
+        records = [{"name": f"Wide_{item.sheet_group_id[:12]}.col_{i+1:02d}", "vertices": col}
+                   for i, col in enumerate(columns)]
+        set_bone_data(item, {obj.name: indices for obj, (indices, _) in obj_sel_map.items()})
+        item.sheet_columns_json = json.dumps(records)
+        for col in records:
+            for oname, indices in col["vertices"].items():
+                obj = bpy.data.objects[oname]
+                vg = obj.vertex_groups.new(name=f"XXMI_{col['name']}")
+                vg.add(indices, 0.05, 'REPLACE')
+        sync_slot_bone_to_rig(context, item)
         props.bone_item_index = len(props.bone_items) - 1
 
         if was_edit:
@@ -121,7 +140,7 @@ class XXMI_OT_bone_item_add_hair_sheet(bpy.types.Operator):
                 context.view_layer.objects.active = obj
                 bpy.ops.object.mode_set(mode='EDIT')
 
-        self.report({'INFO'}, f"와이드 헤어를 {len(created_names)}줄({', '.join(created_names)})로 분할하여 다관절 체인 본들을 생성했습니다!")
+        self.report({'INFO'}, f"와이드 헤어를 {len(columns)}줄로 분할하여 다관절 체인 본들을 생성했습니다!")
         return {'FINISHED'}
 
 

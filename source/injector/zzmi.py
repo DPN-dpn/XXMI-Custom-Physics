@@ -1,3 +1,4 @@
+from ..bone.data import physical_bone_items
 import os
 from .ini_parser import (
     _clean_injected_lines,
@@ -42,7 +43,7 @@ def _resolve_bone_type_id(params):
 def export_physics_motion_config_zzmi(export_dir, idx, root_vert_indices, props, head_track_info=None, body_colliders=None, rest_roots=None, rest_tips=None, vanilla_sensors=None, chain_counts=None):
     from ..core import get_all_bone_plugins
 
-    active_bones = [it.name for it in getattr(props, "bone_items", []) if it.name.strip()]
+    active_bones = [it.name for it in physical_bone_items(props) if it.name.strip()]
     if not active_bones:
         active_bones = ["Physics_Bone_0"]
     num_bones = len(active_bones)
@@ -347,7 +348,7 @@ void main() {{
 def export_vertex_physics_config_zzmi(export_dir, idx, vertex_count, props, peak_weight=1.0, bone_types=None, rest_roots=None, has_body_colliders=False):
     from ..core import get_all_bone_plugins
 
-    active_bones = [it.name for it in getattr(props, "bone_items", []) if it.name.strip()]
+    active_bones = [it.name for it in physical_bone_items(props) if it.name.strip()]
     if not active_bones:
         active_bones = ["Physics_Bone_0"]
     num_bones = len(active_bones)

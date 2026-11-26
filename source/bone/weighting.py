@@ -4,6 +4,7 @@ XXMI Custom Physics - Rig-to-Mesh Weight Orchestrator
 씬 내 모든 메쉬의 물리 본 가중치 및 강체(Rigid) 슬롯 가중치를 계산·블렌딩·동기화합니다.
 """
 
+from ..bone.data import physical_bone_items
 import numpy as np
 import bpy
 from mathutils import Vector
@@ -217,7 +218,7 @@ def rebake_mesh_weights_from_rig(context, rig, props=None):
 
     if props and hasattr(props, "bone_items"):
         from .rig import sync_slot_bone_to_rig
-        for it in props.bone_items:
+        for it in physical_bone_items(props):
             if not it.name.strip():
                 continue
             plugin_chk = get_bone_plugin(getattr(it, "bone_type", "MORPH"))
@@ -235,7 +236,7 @@ def rebake_mesh_weights_from_rig(context, rig, props=None):
     # 1. 활성 본 슬롯 목록 추출
     active_bones = []
     if props and hasattr(props, "bone_items") and len(props.bone_items) > 0:
-        active_bones = [it.name for it in props.bone_items if it.name.strip()]
+        active_bones = [it.name for it in physical_bone_items(props) if it.name.strip()]
 
     if not active_bones:
         active_bones = [k for k in bone_info.keys() if k not in ("L", "R")]
@@ -432,11 +433,15 @@ def rebake_mesh_weights_from_rig(context, rig, props=None):
             bridge_pairs.append((bn_a, best_partner))
 
     # 3.15. 연속 커튼 분할 플러그인(supports_sheet_curtain: 와이드 헤어 등) 다중 줄 그룹 계산
-    sheet_bnames = [
-        bn for bn, info in resolved_bones.items()
-        if info["plugin"].supports_sheet_curtain
-    ]
-    if len(sheet_bnames) >= 2:
+    curtain_groups = {}
+    for bn, info in resolved_bones.items():
+        plugin = info["plugin"]
+        if plugin.supports_sheet_curtain:
+            key = (plugin, plugin.curtain_group_key(info["item"]))
+            curtain_groups.setdefault(key, []).append(bn)
+    for sheet_bnames in curtain_groups.values():
+        if len(sheet_bnames) < 2:
+            continue
         for bn in sheet_bnames:
             paired_bones.add(bn)
 

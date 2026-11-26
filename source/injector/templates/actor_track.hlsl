@@ -117,9 +117,13 @@ void TrackHead(uint slot, uint restSlot, float time, uint anchorCount, uint vert
     float dt = time - previousX.w;
     if (previousY.w > 0.5 && abs(dt) <= 0.0005)
         return;
+    // A rejected draw cannot provide a new attachment pose. Keep the last valid
+    // basis so skinning stays continuous, and do not repeat its turn impulse.
+#ifndef XXMI_TRACK_OBJECT_FRAME
     PhysState[slot + 1] = 0;
-    PhysState[slot + 2] = float4(0, 0, 0, time);
     PhysState[restSlot] = 0;
+#endif
+    PhysState[slot + 2] = float4(0, 0, 0, time);
 
     RestMesh.GetDimensions(restCount, stride);
     uint3 ids = uint3(Anchors[3], Anchors[4], Anchors[5]);

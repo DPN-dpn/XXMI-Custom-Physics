@@ -1,3 +1,4 @@
+from ..bone.data import physical_bone_items
 import bpy
 import numpy as np
 from mathutils import Vector
@@ -49,7 +50,7 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
         # 1. 활성 본 슬롯 목록 추출
         active_bones = []
         if props and hasattr(props, "bone_items") and len(props.bone_items) > 0:
-            active_bones = [it.name for it in props.bone_items if it.name.strip()]
+            active_bones = [it.name for it in physical_bone_items(props) if it.name.strip()]
 
         if not active_bones:
             # 씬 내 메쉬의 버텍스 그룹에서 탐색

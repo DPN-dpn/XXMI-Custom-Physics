@@ -1,3 +1,4 @@
+from ..bone.data import physical_bone_items
 import bpy
 import numpy as np
 import shutil
@@ -93,7 +94,7 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
             return {'CANCELLED'}
 
         # 1. 물리 가중치를 가진 모든 메쉬 오브젝트 수집 및 가중치 캐시 구축
-        active_bones = [it.name for it in getattr(props, "bone_items", []) if it.name.strip()]
+        active_bones = [it.name for it in physical_bone_items(props) if it.name.strip()]
         num_bones = max(1, len(active_bones))
 
         from ..bone.rig import get_rig_bone_info
@@ -257,6 +258,11 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                 for name in chain_counts
             )
             native_roots = {i: world_chains[name][1][0] for i, name in enumerate(active_bones) if name in world_chains}
+            support_groups = {}
+            for i in native_roots:
+                part = get_bone_item(props, active_bones[i])
+                owner = getattr(part, "region_owner", part)
+                support_groups[i] = owner.name
             disable_native = [i for i in native_roots if not get_bone_item(props, active_bones[i]).preserve_native_skinning]
             native_peaks = [get_bone_item(props, name).peak_weight for name in active_bones]
         except ValueError as error:
@@ -468,7 +474,7 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                         for bi_t, w_arr in enumerate(w_out_list):
                             if bi_t in regions.restricted_columns:
                                 continue
-                            btype_t = getattr(props.bone_items[bi_t], "bone_type", "MORPH") if bi_t < len(props.bone_items) else "MORPH"
+                            btype_t = getattr(physical_bone_items(props)[bi_t], "bone_type", "MORPH") if bi_t < len(physical_bone_items(props)) else "MORPH"
                             max_edge_diff = get_bone_plugin(btype_t).ib_taper_max_diff
                             # 고립된 단일 정점 가시(Spike) 선행 제거
                             active_b = np.nonzero((w_arr > 0.01) & (rig_out < 0.5))[0]
@@ -549,7 +555,7 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                             skinning_bindings.update(export_skinning_overrides(
                                 custom_physics_dir, idx, effective_game, blend_sec, ini_sections,
                                 res_to_filename, buf_in_world, w_out_list, native_peaks,
-                                native_roots, disable_native,
+                                native_roots, disable_native, support_groups,
                             ))
                         except (OSError, ValueError) as error:
                             self.report({'ERROR'}, f"헤어 바닐라 웨이트 설정 적용 실패: {error}")
@@ -643,7 +649,7 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                         from ..core import get_bone_plugin
                         from ..bone.data import get_bone_params
 
-                        btype_str = getattr(props.bone_items[bi], "bone_type", "MORPH") if bi < len(props.bone_items) else "MORPH"
+                        btype_str = getattr(physical_bone_items(props)[bi], "bone_type", "MORPH") if bi < len(physical_bone_items(props)) else "MORPH"
                         bn_cur = active_bones[bi] if bi < len(active_bones) else f"Bone_{bi}"
                         b_params = get_bone_params(props, bn_cur)
                         sign_x = 1.0 if float(c_w[0]) >= 0.0 else -1.0
@@ -782,7 +788,13 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                             (buf_in_world[:, 2] >= center[2] - 0.08)
                             & (np.linalg.norm(buf_in_world - center, axis=1) <= 0.23)
                         )
-                    export_actor_anchors(custom_physics_dir, idx, buf_np[:, :3], eligible_anchors, head_eligible)
+                    # Non-physics vertices retain the original weights in the ON buffer.
+                    bound_skins = {stem for (section, _, _), (_, stem, _) in skinning_bindings.items()
+                                   if section == blend_sec.lower() and stem.startswith(f"CustomPhysicsNativeSkin_{idx}_")}
+                    blend_file = None
+                    if len(bound_skins) == 1:
+                        blend_file = os.path.join(custom_physics_dir, next(iter(bound_skins)) + ".buf")
+                    export_actor_anchors(custom_physics_dir, idx, buf_np[:, :3], eligible_anchors, head_eligible, blend_file)
                     if world_chains:
                         export_chain_frames(custom_physics_dir, idx, active_bones, world_chains, world_to_buf_mat, props)
                     if world_morph_frames:

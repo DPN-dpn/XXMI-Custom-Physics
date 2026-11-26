@@ -2,6 +2,8 @@
 XXMI Custom Physics - Wide Hair Sheet Bone Plugin ('HAIR_SHEET')
 """
 
+import json
+
 import bpy
 import numpy as np
 from mathutils import Vector
@@ -14,6 +16,18 @@ from .weighting import compute_sheet_curtain_weights as _compute_sheet_curtain_w
 from .ode import simulate_sheet_ode, eval_sheet_vertex_disp
 from .hlsl import SIMULATE_HAIR_SHEET_HLSL, APPLY_HAIR_SHEET_HLSL
 from .operators import OPERATOR_CLASSES as _SHEET_OPERATORS
+
+
+class SheetColumn:
+    """A physical chain that shares all editable settings with its owning slot."""
+    def __init__(self, slot, column):
+        self.region_owner = slot
+        self.name = column["name"]
+        self.prev_name = self.name
+        self.data_json = json.dumps(column["vertices"])
+
+    def __getattr__(self, name):
+        return getattr(self.region_owner, name)
 
 
 @register_bone_plugin
@@ -46,6 +60,7 @@ class HairSheetBonePlugin(BoneTypePlugin):
     requires_head_tracking = True
     preview_max_disp_scale = 0.45
     ingame_max_disp_scale = 0.75
+    shader_chain_motion_call = "SimulateStrandNodes(cfg, b, chain_velocity, chain_head_turn, time, dt, chain_reset);"
     shader_motion_call = "SimulateHairSheet(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel, tip_disp, tip_vel, d3, v3, wave_phase);"
     shader_vertex_call = "ApplyDisp_HairSheet(b, w, v_pos)"
 
@@ -95,6 +110,8 @@ class HairSheetBonePlugin(BoneTypePlugin):
     @classmethod
     def get_bone_item_annotations(cls) -> dict:
         return {
+            "sheet_columns_json": bpy.props.StringProperty(options={'HIDDEN'}),
+            "sheet_group_id": bpy.props.StringProperty(options={'HIDDEN'}),
             "hair_root_pin": bpy.props.FloatProperty(
                 name="뿌리 고정 구간",
                 description="두피/매듭에서 흔들리지 않고 단단히 고정되는 비율입니다",
@@ -140,6 +157,8 @@ class HairSheetBonePlugin(BoneTypePlugin):
     @classmethod
     def serialize_item(cls, item) -> dict:
         return {
+            "sheet_group_id": item.sheet_group_id,
+            "sheet_columns_json": item.sheet_columns_json,
             "chain_segments": int(getattr(item, "chain_segments", 3)),
             "stiffness": float(getattr(item, "stiffness", 0.35)),
             "hair_root_pin": float(getattr(item, "hair_root_pin", 0.08)),
@@ -154,6 +173,8 @@ class HairSheetBonePlugin(BoneTypePlugin):
 
     @classmethod
     def deserialize_item(cls, item, data: dict) -> None:
+        item.sheet_columns_json = data.get("sheet_columns_json", "")
+        item.sheet_group_id = data.get("sheet_group_id", "")
         if "chain_segments" in data:
             item.chain_segments = int(data["chain_segments"])
         if "stiffness" in data:
@@ -220,30 +241,31 @@ class HairSheetBonePlugin(BoneTypePlugin):
 
     @classmethod
     def build_rig_bones(cls, ebones, item, pts, data, r_scale):
-        center = compute_density_invariant_geometric_center(pts)
+        pts = np.asarray(pts, dtype=np.float64)
+        center, _, _ = compute_density_invariant_geometric_center(pts)
         n_segs = max(1, min(8, int(getattr(item, "chain_segments", 3))))
-        z_vals = [p.z for p in pts]
+        z_vals = pts[:, 2]
         z_max = max(z_vals)
         z_min = min(z_vals)
         total_len = max(0.04, z_max - z_min)
         seg_len = total_len / float(n_segs)
 
         chain_pts = []
-        top_pts = [p for p in pts if p.z >= z_max - seg_len * 0.5]
-        top_c = compute_density_invariant_geometric_center(top_pts) if top_pts else center
+        top_pts = pts[z_vals >= z_max - seg_len * 0.5]
+        top_c = compute_density_invariant_geometric_center(top_pts)[0] if len(top_pts) else center
         chain_pts.append(Vector((top_c.x, top_c.y, z_max)))
 
         for s in range(1, n_segs + 1):
             target_z = z_max - seg_len * float(s)
-            slice_pts = [p for p in pts if abs(p.z - target_z) <= seg_len * 0.6]
-            if slice_pts:
-                sc = compute_density_invariant_geometric_center(slice_pts)
+            slice_pts = pts[np.abs(z_vals - target_z) <= seg_len * 0.6]
+            if len(slice_pts):
+                sc, _, _ = compute_density_invariant_geometric_center(slice_pts)
                 chain_pts.append(Vector((sc.x, sc.y, target_z)))
             else:
                 prev = chain_pts[-1]
                 chain_pts.append(Vector((prev.x, prev.y, target_z)))
 
-        eff_r = (sum((p - center).length for p in pts) / float(len(pts))) * 0.90 * r_scale
+        eff_r = np.linalg.norm(pts - np.asarray(center), axis=1).mean() * 0.90 * r_scale
         base_name = item.name
         prev_eb = None
 
@@ -256,8 +278,7 @@ class HairSheetBonePlugin(BoneTypePlugin):
             eb.tail = p_tail
             seg_r = eff_r * (1.0 - 0.25 * (float(s) / float(n_segs)))
             eb.envelope_distance = max(0.015, seg_r)
-            eb.envelope_radius = max(0.01, seg_r * 0.6)
-            eb.envelope_radial_symmetry = True
+            eb.head_radius = eb.tail_radius = max(0.01, seg_r * 0.6)
             eb["xxmi_bone_type"] = cls.type_id
             eb["xxmi_item_name"] = item.name
             eb["xxmi_chain_seg_idx"] = s
@@ -286,6 +307,34 @@ class HairSheetBonePlugin(BoneTypePlugin):
         )
 
     @classmethod
+    def update_registered_region(cls, item, data):
+        if not item.sheet_columns_json or isinstance(item, SheetColumn):
+            return
+        from .operators import split_columns
+        from ....utils import world_vertex_positions
+        columns = json.loads(item.sheet_columns_json)
+        objects = {}
+        for name, indices in data.items():
+            obj = bpy.data.objects.get(name)
+            if obj and obj.type == 'MESH':
+                valid = [i for i in indices if 0 <= i < len(obj.data.vertices)]
+                objects[obj] = valid, world_vertex_positions(obj)
+        if objects or not data:
+            for column, region in zip(columns, split_columns(objects, len(columns))):
+                column["vertices"] = region
+            item.sheet_columns_json = json.dumps(columns)
+
+    @classmethod
+    def physical_items(cls, item):
+        if not item.sheet_columns_json or isinstance(item, SheetColumn):
+            return (item,)
+        return tuple(SheetColumn(item, col) for col in json.loads(item.sheet_columns_json))
+
+    @classmethod
+    def curtain_group_key(cls, item):
+        return getattr(item, "sheet_group_id", "")
+
+    @classmethod
     def compute_sheet_curtain_weights(cls, cand_pts, active_sheet_bns, resolved_bones):
         return _compute_sheet_curtain_weights(cand_pts, active_sheet_bns, resolved_bones)
 
@@ -294,6 +343,14 @@ class HairSheetBonePlugin(BoneTypePlugin):
         cls, b_st, anim_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt,
         stiff, damp, inertia, idle, speed, params
     ):
+        if "authored_chain" in params:
+            from ..hair_strand.ode import simulate_strand_nodes
+
+            return simulate_strand_nodes(
+                b_st, params["authored_chain"], anim_vel, t, sub_dt * 4,
+                cls.pack_shader_motion_config(params),
+                head_turn=Vector((roll_rate, 0, yaw_rate)) * (sub_dt * 4),
+            )
         return simulate_sheet_ode(
             b_st=b_st, anim_vel=anim_vel, yaw_rate=yaw_rate, roll_rate=roll_rate,
             side_sign=side_sign, idx=idx, t=t, sub_dt=sub_dt,

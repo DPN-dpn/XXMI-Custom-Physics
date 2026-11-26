@@ -1,5 +1,6 @@
 """Detect when mesh or rig edits invalidate explicitly calculated weights."""
 
+from ..bone.data import physical_bone_items
 from hashlib import blake2b
 
 import bpy
@@ -17,7 +18,7 @@ def _input_signature(context, props):
     digest = blake2b(digest_size=16)
     digest.update(repr(tuple(getattr(props, key, None) for key in _WEIGHT_SETTINGS)).encode())
     group_names = {"XXMI_Role_Rigid", "XXMI_Breast_L", "XXMI_Breast_R"}
-    for slot in props.bone_items:
+    for slot in physical_bone_items(props):
         plugin = get_bone_plugin(slot.bone_type)
         keys = _WEIGHT_SETTINGS + plugin.weight_input_fields
         digest.update(repr((slot.name, slot.bone_type, slot.data_json,

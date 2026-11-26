@@ -275,14 +275,20 @@ def find_and_remove_bones_from_rigs(context, props, item, idx):
         cand_names.add(prev_name.replace(".", "_"))
         cand_names.add(prev_name.replace("_", "."))
 
+    from .types import get_bone_plugin
+    parts = get_bone_plugin(item.bone_type).physical_items(item)
+    composite = any(part is not item for part in parts)
+    if composite:
+        cand_names = {part.name for part in parts}
+
     # 왼쪽/오른쪽 패턴 및 번호 매칭
     is_left = ("왼" in name) or (".l" in name.lower()) or ("_l" in name.lower()) or (idx == 0 and "1" in name)
     is_right = ("오" in name) or (".r" in name.lower()) or ("_r" in name.lower()) or (idx == 1 and "2" in name)
-    if is_left:
+    if is_left and not composite:
         for ln in ("Breast.L", "Breast_L", "Breast.Left", "Left", "BreastL"):
             cand_names.add(ln)
             cand_names.add(ln.lower())
-    if is_right:
+    if is_right and not composite:
         for rn in ("Breast.R", "Breast_R", "Breast.Right", "Right", "BreastR"):
             cand_names.add(rn)
             cand_names.add(rn.lower())
@@ -322,7 +328,7 @@ def find_and_remove_bones_from_rigs(context, props, item, idx):
                     break
 
         # 2.2 이름으로 못 찾았고 슬롯 인덱스 idx가 유효한 경우 인덱스 매칭 fallback
-        if not to_remove and 0 <= idx < len(ebones):
+        if not composite and not to_remove and 0 <= idx < len(ebones):
             eb_list = list(ebones)
             to_remove.add(eb_list[idx])
 

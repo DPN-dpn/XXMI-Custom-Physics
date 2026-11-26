@@ -1,5 +1,6 @@
 """Transfer authored Blender weights for the shared GIMI physics runtime."""
 
+from ..bone.data import physical_bone_items
 import hashlib
 import json
 import math
@@ -36,7 +37,7 @@ def _ini_files(path):
 
 def _collect_bones(props):
     bones = []
-    for slot in props.bone_items:
+    for slot in physical_bone_items(props):
         if not slot.name.strip():
             continue
         kind = get_bone_plugin(slot.bone_type).gimi_runtime_kind
