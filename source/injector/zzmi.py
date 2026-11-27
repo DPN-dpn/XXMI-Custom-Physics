@@ -150,6 +150,7 @@ RWStructuredBuffer<float4> PhysState : register(u6);
 
 {CHAIN_FRAMES_HLSL}
 #define XXMI_WORLD_CHAIN_FOLLOW 1
+#define XXMI_ZZMI_Z_UP 1
 {CHAIN_NODE_STATE_HLSL}
 
 {plugin_motion_hlsl}

@@ -165,6 +165,15 @@ void UpdateStrandFollow(uint bone, uint base, uint count, float dt, bool fresh, 
     uint rows, stride;
     PhysState.GetDimensions(rows, stride);
     if (rows < extra + 25) return;
+#ifdef XXMI_SRMI_DRAW_FRAME
+    // Travel stores velocity before the three mesh-to-world rotation rows.
+    objectSlot++;
+    float age = PhysState[headSlot].w - PhysState[objectSlot].w;
+    if (PhysState[objectSlot].w <= 0 || age < 0 || age > 0.075) {
+        PhysState[extra].w = 0;
+        return;
+    }
+#endif
     PhysState[extra].w = (PhysState[headSlot+1].w > .5 && PhysState[restSlot].w == 2) ? PhysState[extra].w : 0;
     float3 x=PhysState[headSlot].xyz,y=PhysState[headSlot+1].xyz;
     float3x3 rest=float3x3(PhysState[restSlot].xyz,PhysState[restSlot+1].xyz,PhysState[restSlot+2].xyz);
@@ -250,7 +259,27 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
     float3 previous = fresh ? input : last.xyz;
     float3 filtered = lerp(previous, input, 1.0 - exp(-14.0 * dt));
     float3 acceleration = LimitStrandVector((filtered - previous) / dt, 18.0);
-    float3 airflow = -filtered / (1.0 + length(filtered) / 3.5);
+    float speed = length(filtered);
+    float movement = smoothstep(0.15, 3.5, speed);
+#ifdef XXMI_ZZMI_Z_UP
+    float3 up = float3(0, 0, 1);
+#else
+    float3 up = float3(0, 1, 0);
+#endif
+    float3 airflow = -filtered / (1.0 + speed / 3.5);
+    bool isWide = cfg.bone_type == 3;
+    float3 wind = (airflow * 0.72 + up * (1.6 * movement)) * cfg.inertia_scale;
+    if (!isWide) {
+        float airTime = time - floor(time / 12.5) * 12.5;
+        float lateral = ChainFrames[base].x;
+        float pressure = 0;
+        [unroll] for (uint k = 1; k <= 3; ++k) {
+            float harmonic = float(k);
+            pressure += sin(airTime * (6.28318530718 / 12.5) *
+                            (harmonic * harmonic + 4.0) + harmonic * (1.7 + 4.0 * lateral)) / (harmonic + 1.0);
+        }
+        wind += (up * 3.3 + airflow * 0.43) * (pressure * movement * cfg.idle_scale);
+    }
     float authoredOmega = max(1.0, sqrt(cfg.stiff_k));
     float omegaBase = clamp(authoredOmega * 1.65, 7.0, 22.0);
     float dampingRatio = clamp(cfg.damp_c / (2.0 * authoredOmega), 0.52, 1.15);
@@ -268,16 +297,21 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
                 parent = angles[i - 1];
             float3 axis = axes[i];
             float3 idle = float3(sin(time * 3.2 - u * 2.5), 0, cos(time * 2.1 - u * 2.5));
-            float3 bend = cross(axis, airflow * (0.54 * cfg.inertia_scale) + idle * (0.04 * cfg.idle_scale));
-            // Author weights already provide the root-to-tip falloff. Distribute
-            // drive by segment length and let joint response control follow-through.
-            float3 target = bend * (0.40 * share) + (parent - axis * dot(parent, axis)) * 0.24;
+            float3 bend = cross(axis, wind + idle * (0.04 * cfg.idle_scale));
+            float midpoint = u - 0.5 * share;
+            float phase = time * 12.0 - midpoint * 4.8 + ChainFrames[base].x * 2.0;
+            float3 pitchAxis = cross(axis, up);
+            pitchAxis /= max(length(pitchAxis), 0.45);
+            float wave = sin(phase) + 0.28 * sin(phase * 2.0 + 0.6);
+            float waveAngle = isWide ? min(0.40, 4.8 * share * movement * cfg.idle_scale * (0.8 + 2.2 * midpoint)) : 0;
+            float3 target = bend * (0.40 * share) + pitchAxis * (wave * waveAngle)
+                          + (parent - axis * dot(parent, axis)) * 0.24;
             float3 torque = cross(axis, -acceleration) * cfg.inertia_scale * share * 0.85;
             float3 force = (target - angles[i]) * omega * omega
                          - angularVelocities[i] * (2 * omega * dampingRatio) + torque;
             angularVelocities[i] = LimitStrandVector(angularVelocities[i] + force * subDt, 4.0);
             float3 predicted = angles[i] + angularVelocities[i] * subDt;
-            float limit = min(0.32, share * 1.8);
+            float limit = min(0.44, share * 1.8);
             angles[i] = LimitStrandVector(predicted, limit);
             if (length(predicted) > limit) {
                 float3 outward = normalize(predicted);

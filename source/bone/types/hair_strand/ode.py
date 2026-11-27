@@ -181,7 +181,7 @@ def eval_hair_chain_vertex_disp(
     return d_local
 
 
-def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_turn=(0., 0., 0.)):
+def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_turn=(0., 0., 0.), *, wide=False):
     """Integrate one spring per authored node using the same coefficients as HLSL."""
     import numpy as np
 
@@ -197,7 +197,20 @@ def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_
     filtered = previous + (input_velocity - previous) * (1.0 - math.exp(-14.0 * dt))
     acceleration = limit((filtered - previous) / dt, 18.0)
     state["filtered_chain_velocity"] = filtered
-    airflow = -filtered / (1.0 + np.linalg.norm(filtered) / 3.5)
+    speed = np.linalg.norm(filtered)
+    movement = float(np.clip((speed - 0.15) / (3.5 - 0.15), 0.0, 1.0))
+    movement = movement * movement * (3.0 - 2.0 * movement)
+    up = np.array((0.0, 0.0, 1.0))
+    airflow = -filtered / (1.0 + speed / 3.5)
+    wind = (airflow * 0.72 + up * (1.6 * movement)) * config["inertia"]
+    if not wide:
+        air_time = time % 12.5
+        lateral = points[0, 0]
+        pressure = sum(
+            math.sin(air_time * (math.tau / 12.5) * (k * k + 4.0) + k * (1.7 + 4.0 * lateral)) / (k + 1.0)
+            for k in range(1, 4)
+        )
+        wind += (up * 3.3 + airflow * 0.43) * (pressure * movement * config["idle"])
     fresh = "chain_angles" not in state
     angles = state.setdefault("chain_angles", np.zeros_like(edges))
     angular_velocities = state.setdefault("chain_angular_velocities", np.zeros_like(edges))
@@ -220,13 +233,20 @@ def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_
             parent = angles[index - 1] if index else np.zeros(3)
             axis = axes[index]
             idle = np.array((math.sin(time * 3.2 - u * 2.5), -math.cos(time * 2.1 - u * 2.5), 0.0))
-            bend = np.cross(axis, airflow * (0.54 * inertia) + idle * (0.04 * config["idle"]))
-            target = bend * (0.40 * share) + (parent - axis * np.dot(parent, axis)) * 0.24
+            bend = np.cross(axis, wind + idle * (0.04 * config["idle"]))
+            midpoint = u - 0.5 * share
+            phase = time * 12.0 - midpoint * 4.8 + points[0, 0] * 2.0
+            pitch_axis = np.cross(axis, up)
+            pitch_axis /= max(np.linalg.norm(pitch_axis), 0.45)
+            wave = math.sin(phase) + 0.28 * math.sin(phase * 2.0 + 0.6)
+            wave_angle = min(0.40, 4.8 * share * movement * config["idle"] * (0.8 + 2.2 * midpoint)) if wide else 0.0
+            target = (bend * (0.40 * share) + pitch_axis * (wave * wave_angle)
+                      + (parent - axis * np.dot(parent, axis)) * 0.24)
             torque = np.cross(axis, -acceleration) * inertia * share * 0.85
             force = (target - angles[index]) * omega ** 2 - angular_velocities[index] * (2.0 * omega * damping) + torque
             angular_velocities[index] = limit(angular_velocities[index] + force * sub_dt, 4.0)
             predicted = angles[index] + angular_velocities[index] * sub_dt
-            max_angle = min(0.32, share * 1.8)
+            max_angle = min(0.44, share * 1.8)
             angles[index] = limit(predicted, max_angle)
             magnitude = np.linalg.norm(predicted)
             if magnitude > max_angle:

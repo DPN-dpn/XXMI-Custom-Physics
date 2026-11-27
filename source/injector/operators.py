@@ -778,7 +778,7 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                         }
 
                     # 런타임 물리 상태 버퍼 초기화
-                    _export_physics_state_buf(custom_physics_dir, idx, num_bones, track_object_frame=(effective_game == "ZZMI"), chain_nodes=chain_nodes)
+                    _export_physics_state_buf(custom_physics_dir, idx, num_bones, track_object_frame=(effective_game == "ZZMI" or (effective_game == "SRMI" and chain_nodes)), chain_nodes=chain_nodes)
                     eligible_anchors = non_phys_mask & (sum(w_out_list) < 1e-4) & (rig_out < 0.5)
                     head_eligible = None
                     if chain_nodes and needs_head_tracking:

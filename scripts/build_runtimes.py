@@ -36,12 +36,18 @@ def main():
             if game == "ZZMI":
                 track = "#define XXMI_TRACK_OBJECT_FRAME 1\n" + track
             (output / "Track.hlsl").write_text(track, encoding="utf-8")
+            travel_ini = ""
+            if game == "SRMI":
+                travel_ini = (
+                    "\n[CustomShaderTravel]\ncs = Travel.hlsl\ncs-cb12 = ref vs-cb2\n"
+                    "cs-cb13 = ref vs-cb1\ncs-t120 = IniParams\nDispatch = 1, 1, 1\n"
+                )
             (output / "Runtime.ini").write_text(
                 f"namespace = {namespace}\n\n"
                 "[Constants]\nglobal $available = 1\n\n"
                 "[CustomShaderTrack]\ncs = Track.hlsl\nDispatch = 1, 1, 1\n\n"
                 "[CustomShaderMotion]\ncs = Motion.hlsl\nDispatch = 1, 1, 1\n\n"
-                f"[CustomShaderDeform]\ncs = Deform.hlsl\nDispatch = {shared.DEFORM_GROUPS}, 1, 1\n",
+                f"[CustomShaderDeform]\ncs = Deform.hlsl\nDispatch = {shared.DEFORM_GROUPS}, 1, 1\n{travel_ini}",
                 encoding="utf-8",
             )
     finally:

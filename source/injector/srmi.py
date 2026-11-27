@@ -118,6 +118,8 @@ def export_vertex_physics_config_srmi(export_dir, idx, vertex_count, props, peak
 
     hlsl_code = f"""// ============================================================================
 // XXMI Custom Physics - SRMI Compute Shader (Modular Plugin Architecture)
+#define XXMI_WORLD_CHAIN_FOLLOW 1
+#define XXMI_SRMI_DRAW_FRAME 1
 // ============================================================================
 struct Vertex {{
     float3 position;
@@ -206,7 +208,16 @@ void UpdateMotion() {{
                     }}
 
                     float3 raw_vel = delta / dt;
-                    float3 chain_velocity = chain_reset ? 0 : LiveToRestVector(raw_vel, time, NUM_BONES);
+                    float3 chain_input = raw_vel;
+                    uint state_rows, state_stride;
+                    PhysState.GetDimensions(state_rows, state_stride);
+                    uint travel_slot = NUM_BONES * 8 + 12;
+                    if (state_rows >= NUM_BONES * 25 + 27) {{
+                        float4 travel = PhysState[travel_slot + 1];
+                        if (travel.w > 0 && time >= travel.w && time - travel.w < 0.075)
+                            chain_input += travel.xyz;
+                    }}
+                    float3 chain_velocity = chain_reset ? 0 : LiveToRestVector(chain_input, time, NUM_BONES);
                     float3 chain_head_turn = chain_reset ? 0 : HeadTurnInRestFrame(time, NUM_BONES);
                     float sub_dt = dt * 0.25;
 
@@ -375,6 +386,12 @@ def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_b
                 out_lines.append(f"{indent}; [XXMI-PHYSICS-MOTION-START]\n")
                 out_lines.append(f"{indent}if {physics_guard}\n")
                 out_lines.append(f"{indent}    ResourceLiveMesh_{master_idx} = copy vb0\n")
+                if has_chain_frames:
+                    out_lines.append(f"{indent}    x87 = time\n")
+                    out_lines.append(f"{indent}    y87 = {num_bones}\n")
+                    out_lines.append(f"{indent}    cs-u6 = ResourcePhysicsState_{master_idx}\n")
+                    out_lines.append(f"{indent}    {run_shader('SRMI', 'Travel')}\n")
+                    out_lines.append(f"{indent}    cs-u6 = null\n")
                 out_lines.append(f"{indent}endif\n")
                 out_lines.append(f"{indent}; [XXMI-PHYSICS-MOTION-END]\n")
                 motion_injected = True
