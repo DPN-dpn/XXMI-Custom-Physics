@@ -55,9 +55,19 @@ uint ChainSegmentCount(uint bone, uint boneCount)
 {
     uint rows, stride;
     ChainFrames.GetDimensions(rows, stride);
-    if (rows != boneCount * 9 + 1 || ChainFrames[0].x != 31711.0)
+    if (rows < boneCount * 9 + 1 || ChainFrames[0].x != 31711.0)
         return 0;
     return min(8u, (uint)ChainFrames[1 + bone * 9].w);
+}
+
+uint ChainColliderCount(uint boneCount)
+{
+    uint rows, stride;
+    ChainFrames.GetDimensions(rows, stride);
+    if (rows < boneCount * 9 + 1 || ChainFrames[0].x != 31711.0)
+        return 0;
+    uint count = min(12u, (uint)ChainFrames[0].y);
+    return (rows >= boneCount * 9 + 1 + count) ? count : 0;
 }
 
 
@@ -514,7 +524,11 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
     // Resolve Rest -> World attachment rotation matrix when world tracking is available.
     bool useWorld = false;
     uint extra = 0;
+    uint stateRows = 0;
     float3x3 M_rest_to_world = float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
+    float3x3 restBasis = float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
+    float3x3 liveHead = float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
+    float3x3 worldMat = float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
     float3 worldUp = restUp;
     float4 headQuat = float4(0.0, 0.0, 0.0, 1.0);
 
@@ -525,6 +539,7 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
     extra = headSlot + 3 + 25 * bone;
     uint rows, stride;
     PhysState.GetDimensions(rows, stride);
+    stateRows = rows;
     if (rows >= extra + 25) {
 #ifdef XXMI_SRMI_DRAW_FRAME
         objectSlot++;
@@ -541,9 +556,9 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
         if (sampleValid) {
             float3 hx = PhysState[headSlot].xyz;
             float3 hy = PhysState[headSlot + 1].xyz;
-            float3x3 restBasis = float3x3(PhysState[restSlot].xyz, PhysState[restSlot + 1].xyz, PhysState[restSlot + 2].xyz);
-            float3x3 liveHead = float3x3(hx, hy, cross(hx, hy));
-            float3x3 worldMat = float3x3(PhysState[objectSlot].xyz, PhysState[objectSlot + 1].xyz, PhysState[objectSlot + 2].xyz);
+            restBasis = float3x3(PhysState[restSlot].xyz, PhysState[restSlot + 1].xyz, PhysState[restSlot + 2].xyz);
+            liveHead = float3x3(hx, hy, cross(hx, hy));
+            worldMat = float3x3(PhysState[objectSlot].xyz, PhysState[objectSlot + 1].xyz, PhysState[objectSlot + 2].xyz);
             M_rest_to_world = mul(mul(transpose(restBasis), liveHead), worldMat);
             // Both ZZMI and SRMI run in Unity world space (+Y up).
             worldUp = float3(0.0, 1.0, 0.0);
@@ -638,6 +653,41 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
         for (uint i = 0; i < count; ++i) {
             V[i + 1] -= cross(turn / max(dt, 1e-4), P[i + 1]) * 0.35;
         }
+    }
+
+    // Load body collision spheres: prefer live skinned positions from PhysState (tracks animation 1:1),
+    // falling back to rest-pose ChainFrames spheres transformed by M_rest_to_world.
+    uint colliderCount = ChainColliderCount(NUM_BONES);
+    float4 colliders[12];
+    uint colliderBase = 1 + NUM_BONES * 9;
+    float3 rootRestPos = ChainFrames[base].xyz;
+
+    bool hasLiveCol = false;
+    uint liveColBase = 50 * NUM_BONES + 27;
+    float3 rootLivePos = float3(0.0, 0.0, 0.0);
+#ifdef XXMI_WORLD_CHAIN_FOLLOW
+    if (useWorld && stateRows >= liveColBase + 14 && PhysState[liveColBase + 1].w > 0.5) {
+        float3 hLive = PhysState[liveColBase + 0].xyz;
+        float3 hRest = PhysState[liveColBase + 1].xyz;
+        rootLivePos = hLive + mul(mul(rootRestPos - hRest, transpose(restBasis)), liveHead);
+        hasLiveCol = true;
+    }
+#endif
+
+    for (uint ci0 = 0; ci0 < colliderCount; ++ci0) {
+        float4 rawCol = ChainFrames[colliderBase + ci0];
+        float3 colWorld = mul(rawCol.xyz - rootRestPos, M_rest_to_world);
+        float colRad = rawCol.w;
+#ifdef XXMI_WORLD_CHAIN_FOLLOW
+        if (hasLiveCol) {
+            float4 liveCol = PhysState[liveColBase + 2 + ci0];
+            if (liveCol.w > 0.0) {
+                colWorld = mul(liveCol.xyz - rootLivePos, worldMat);
+                colRad = liveCol.w;
+            }
+        }
+#endif
+        colliders[ci0] = float4(colWorld, colRad);
     }
 
     const uint SUBSTEPS = 6;
@@ -762,6 +812,18 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
             float3 vPred = LimitStrandVector(V[j + 1] + (fStiff + fInertia + fGravity + fCentrifugal + fAero + fWind) * h, 10.0);
             float3 pPred = P_old + vPred * h;
 
+            // Body/mesh sphere collision before length/cone projection.
+            for (uint ci1 = 0; ci1 < colliderCount; ++ci1) {
+                float4 sph = colliders[ci1];
+                float3 toP = pPred - sph.xyz;
+                float dist = length(toP);
+                if (dist < sph.w && dist > 1e-6) {
+                    float3 n = toP / dist;
+                    pPred = sph.xyz + n * sph.w;
+                    vPred -= n * min(0.0, dot(vPred, n));
+                }
+            }
+
             // Exact distance constraint + balanced root swing cone & relative child bend limit.
             float3 diff = pPred - P[j];
             float d = length(diff);
@@ -774,7 +836,25 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
             bool hitCone = dot(dir, clampedDir) < 0.9999;
             dir = clampedDir;
 
-            P[j + 1] = P[j] + dir * segLen;
+            float3 pFinal = P[j] + dir * segLen;
+            // Re-enforce body collision while preserving exact segment length.
+            for (uint ci2 = 0; ci2 < colliderCount; ++ci2) {
+                float4 sph = colliders[ci2];
+                float3 toP = pFinal - sph.xyz;
+                float dist = length(toP);
+                if (dist < sph.w && dist > 1e-6) {
+                    float3 n = toP / dist;
+                    pFinal = sph.xyz + n * sph.w;
+                    float3 pushed = pFinal - P[j];
+                    float pLen = length(pushed);
+                    if (pLen > 1e-6) {
+                        dir = pushed / pLen;
+                        pFinal = P[j] + dir * segLen;
+                    }
+                    vPred -= n * min(0.0, dot(vPred, n));
+                }
+            }
+            P[j + 1] = pFinal;
             // Project velocity onto tangent plane of rigid segment; on cone rim only strip outward normal velocity
             // so hair slides freely around the shoulder instead of stalling.
             float3 vTan = vPred - dir * dot(vPred, dir);

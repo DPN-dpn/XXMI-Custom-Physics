@@ -15,7 +15,13 @@ from .ini_parser import (
     _find_position_buffers,
     backup_ini_file,
 )
-from .shared_runtime import export_actor_anchors, export_chain_frames, write_morph_frames
+from .shared_runtime import (
+    append_live_colliders_to_track,
+    export_actor_anchors,
+    export_body_collider_track,
+    export_chain_frames,
+    write_morph_frames,
+)
 from .native_skinning import export_skinning_overrides
 from ..bone.data import get_bone_item
 from ..bone.frames import authored_chains, morph_rest_frames
@@ -319,6 +325,11 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
             matched_in_ini = []
             custom_blend_map = {}
             skinning_bindings = {}
+            ini_buf_records = {}
+            world_colliders = []
+            if world_chains:
+                from ..core.hair_colliders import fit_hair_colliders
+                world_colliders = fit_hair_colliders(context, props, world_chains)
 
             for item in pos_buffers:
                 if len(item) == 7:
@@ -356,6 +367,17 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                         break
 
                 if best_score > 0.10:
+                    ini_buf_records[idx] = {
+                        "idx": idx,
+                        "raw_fname": raw_fname,
+                        "draw_sec": draw_sec,
+                        "buf_np": buf_np,
+                        "buf_in_world": None,
+                        "buf_to_world_mat": None,
+                        "world_to_buf_mat": None,
+                        "eligible_mask": None,
+                        "has_physics": False,
+                    }
                     matched_in_ini.append((idx, res_name, raw_fname, n_buf, False, 0, 0, blend_sec, draw_sec))
                     continue
 
@@ -796,7 +818,10 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                         blend_file = os.path.join(custom_physics_dir, next(iter(bound_skins)) + ".buf")
                     export_actor_anchors(custom_physics_dir, idx, buf_np[:, :3], eligible_anchors, head_eligible, blend_file)
                     if world_chains:
-                        export_chain_frames(custom_physics_dir, idx, active_bones, world_chains, world_to_buf_mat, props)
+                        export_chain_frames(
+                            custom_physics_dir, idx, active_bones, world_chains,
+                            world_to_buf_mat, props, colliders=world_colliders,
+                        )
                     if world_morph_frames:
                         write_morph_frames(custom_physics_dir, idx, active_bones, world_morph_frames, world_to_buf_mat)
 
@@ -834,6 +859,18 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
 
                     total_injected_buffers += 1
 
+                col_elig_mask = (sum(w_out_list) < 0.0001) & (rig_out < 0.5)
+                ini_buf_records[idx] = {
+                    "idx": idx,
+                    "raw_fname": raw_fname,
+                    "draw_sec": draw_sec,
+                    "buf_np": buf_np,
+                    "buf_in_world": buf_in_world,
+                    "buf_to_world_mat": buf_to_world_mat,
+                    "world_to_buf_mat": world_to_buf_mat,
+                    "eligible_mask": col_elig_mask,
+                    "has_physics": has_physics,
+                }
                 peak_0 = int(w_out_list[0].argmax()) if max_bone_weights[0] > 1e-4 else 0
                 peak_1 = int(w_out_list[1].argmax()) if (num_bones > 1 and max_bone_weights[1] > 1e-4) else peak_0
                 matched_in_ini.append((idx, res_name, raw_fname, n_buf, has_physics, peak_0, peak_1, blend_sec, draw_sec))
@@ -847,10 +884,49 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                     master_entry = matched_in_ini[0]
                     master_idx = master_entry[0]
 
+                body_collider_entries = []
+                master_rec = ini_buf_records.get(master_idx)
+                if world_chains and world_colliders and master_rec and master_rec["buf_to_world_mat"] is not None:
+                    from ..core.hair_colliders import bind_colliders_to_buffers
+
+                    master_bw = np.array(master_rec["buf_to_world_mat"], dtype=np.float64)
+                    master_scale = max(1e-5, (master_rec["world_to_buf_mat"].to_3x3() @ Vector((1.0, 0.0, 0.0))).length)
+                    col_buf_records = []
+                    for b_idx, rec in ini_buf_records.items():
+                        b_np = rec["buf_np"]
+                        if len(b_np) < 2:
+                            continue
+                        if rec["buf_in_world"] is not None and rec["eligible_mask"] is not None:
+                            b_world = rec["buf_in_world"]
+                            b_mask = rec["eligible_mask"]
+                            b_scale = max(1e-5, (rec["world_to_buf_mat"].to_3x3() @ Vector((1.0, 0.0, 0.0))).length)
+                        else:
+                            b_h = np.column_stack([b_np, np.ones(len(b_np), dtype=np.float64)])
+                            b_world = (b_h @ master_bw.T)[:, :3]
+                            b_mask = np.ones(len(b_np), dtype=bool)
+                            b_scale = master_scale
+                        col_buf_records.append({
+                            "idx": b_idx,
+                            "buf_in_world": b_world,
+                            "eligible_mask": b_mask,
+                            "buf_scale": b_scale,
+                        })
+
+                    col_bindings = bind_colliders_to_buffers(world_colliders, world_chains, col_buf_records)
+                    if master_idx in col_bindings:
+                        append_live_colliders_to_track(custom_physics_dir, master_idx, col_bindings[master_idx])
+                    for b_idx, b_list in col_bindings.items():
+                        if b_idx == master_idx:
+                            continue
+                        b_rec = ini_buf_records.get(b_idx)
+                        if b_rec and b_list:
+                            export_body_collider_track(custom_physics_dir, b_idx, b_list)
+                            body_collider_entries.append((b_idx, b_rec["raw_fname"], b_rec["draw_sec"]))
+
                 if effective_game == 'SRMI':
-                    inject_physics_srmi(ini_path, matched_in_ini, props, master_idx, num_bones, has_morph_frames=bool(world_morph_frames), has_chain_frames=bool(world_chains), skinning_bindings=skinning_bindings)
+                    inject_physics_srmi(ini_path, matched_in_ini, props, master_idx, num_bones, has_morph_frames=bool(world_morph_frames), has_chain_frames=bool(world_chains), skinning_bindings=skinning_bindings, body_collider_entries=body_collider_entries)
                 else:
-                    inject_physics_zzmi(ini_path, matched_in_ini, props, master_idx, num_bones, custom_blend_map=custom_blend_map, has_morph_frames=bool(world_morph_frames), has_chain_frames=bool(world_chains), skinning_bindings=skinning_bindings)
+                    inject_physics_zzmi(ini_path, matched_in_ini, props, master_idx, num_bones, custom_blend_map=custom_blend_map, has_morph_frames=bool(world_morph_frames), has_chain_frames=bool(world_chains), skinning_bindings=skinning_bindings, body_collider_entries=body_collider_entries)
                 total_modified_inis += 1
 
         if total_injected_buffers == 0:

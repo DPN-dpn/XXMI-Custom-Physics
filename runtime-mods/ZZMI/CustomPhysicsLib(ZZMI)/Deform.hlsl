@@ -29,9 +29,19 @@ uint ChainSegmentCount(uint bone, uint boneCount)
 {
     uint rows, stride;
     ChainFrames.GetDimensions(rows, stride);
-    if (rows != boneCount * 9 + 1 || ChainFrames[0].x != 31711.0)
+    if (rows < boneCount * 9 + 1 || ChainFrames[0].x != 31711.0)
         return 0;
     return min(8u, (uint)ChainFrames[1 + bone * 9].w);
+}
+
+uint ChainColliderCount(uint boneCount)
+{
+    uint rows, stride;
+    ChainFrames.GetDimensions(rows, stride);
+    if (rows < boneCount * 9 + 1 || ChainFrames[0].x != 31711.0)
+        return 0;
+    uint count = min(12u, (uint)ChainFrames[0].y);
+    return (rows >= boneCount * 9 + 1 + count) ? count : 0;
 }
 
 

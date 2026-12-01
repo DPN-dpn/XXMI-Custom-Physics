@@ -153,6 +153,11 @@ void TrackHead(uint slot, uint restSlot, float time, uint anchorCount, uint vert
     PhysState[restSlot] = float4(restX, 2);
     PhysState[restSlot + 1] = float4(restY, 0);
     PhysState[restSlot + 2] = float4(restZ, 0);
+    uint liveColBase = Config[0] * 50 + 27;
+    if (rows >= liveColBase + 2) {
+        PhysState[liveColBase + 0] = float4(LiveMesh[ids.x].position, time);
+        PhysState[liveColBase + 1] = float4(RestMesh[ids.x].position, 1.0);
+    }
     if (previousY.w < 0.5 || dt < 0.002 || dt > 0.15 ||
         dot(previousX.xyz, x) < 0.8 || dot(previousY.xyz, y) < 0.8)
         return;
@@ -162,9 +167,43 @@ void TrackHead(uint slot, uint restSlot, float time, uint anchorCount, uint vert
     PhysState[slot + 2] = float4(restTurn, time);
 }
 
+void TrackLiveColliders(uint colBase, uint startIdx, uint count, uint anchorCount, uint vertexCount)
+{
+    uint rows, stride;
+    PhysState.GetDimensions(rows, stride);
+    if (rows < colBase + 12 || vertexCount == 0)
+        return;
+    uint n = min(12u, count);
+    for (uint k = 0; k < n; ++k) {
+        uint off = startIdx + k * 4;
+        if (off + 3 >= anchorCount)
+            break;
+        uint slot = Anchors[off + 0];
+        uint vA = Anchors[off + 1];
+        uint vB = Anchors[off + 2];
+        float radius = asfloat(Anchors[off + 3]);
+        if (slot >= 12u || vA >= vertexCount || vB >= vertexCount || radius <= 0.0)
+            continue;
+        float3 pA = LiveMesh[vA].position;
+        float3 pB = LiveMesh[vB].position;
+        if (!all(isfinite(pA + pB)) || length(pA - pB) > 1.5)
+            continue;
+        PhysState[colBase + slot] = float4(0.5 * (pA + pB), radius);
+    }
+}
+
 [numthreads(1, 1, 1)]
 void main()
 {
+    uint anchorCount, anchorStride, vertexCount, vertexStride;
+    Anchors.GetDimensions(anchorCount, anchorStride);
+    LiveMesh.GetDimensions(vertexCount, vertexStride);
+    // Standalone collider-only mode for separate Body/Head draw sections in split-buffer mods.
+    if (anchorCount >= 2 && Anchors[0] == 0x434F4C32u) {
+        TrackLiveColliders(Config[0] * 50 + 27 + 2, 2, Anchors[1], anchorCount, vertexCount);
+        return;
+    }
+
     uint slot = Config[0] * 8 + 2;
     float time = IniParams.Load(int2(87, 0)).x;
 #ifdef XXMI_TRACK_OBJECT_FRAME
@@ -172,9 +211,6 @@ void main()
 #endif
     float4 last = PhysState[slot];
     float dt = time - last.x;
-    uint anchorCount, anchorStride, vertexCount, vertexStride;
-    Anchors.GetDimensions(anchorCount, anchorStride);
-    LiveMesh.GetDimensions(vertexCount, vertexStride);
 #ifdef XXMI_TRACK_OBJECT_FRAME
     if (anchorCount >= 6) {
         float4 objectSample = PhysState[Config[0] * 8 + 12];
@@ -183,6 +219,9 @@ void main()
     }
 #endif
     TrackHead(Config[0] * (8 + 17) + 24, Config[0] * 8 + 21, time, anchorCount, vertexCount);
+    if (anchorCount >= 8 && Anchors[6] == 0x434F4C31u) {
+        TrackLiveColliders(Config[0] * 50 + 27 + 2, 8, Anchors[7], anchorCount, vertexCount);
+    }
     if (last.w > 0.5 && abs(dt) <= 0.0005)
         return;
     if (anchorCount < 3 || vertexCount == 0) {

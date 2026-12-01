@@ -59,7 +59,7 @@ def _clean_injected_lines(lines):
             continue
 
         ll = l.lower()
-        if "resourcephysicsanimated_" in ll or "customshaderphysics_" in ll or "customshaderphysicsmotion_" in ll or "resourceskinnedmesh_" in ll or "resourcelivemesh_" in ll or "resourcephysicsstate_" in ll:
+        if "resourcephysicsanimated_" in ll or "customshaderphysics_" in ll or "customshaderphysicsmotion_" in ll or "resourceskinnedmesh_" in ll or "resourcelivemesh_" in ll or "resourcelivebody_" in ll or "commandlistphysicsbodycol_" in ll or "resourcephysicsstate_" in ll:
             modified = True
             continue
 

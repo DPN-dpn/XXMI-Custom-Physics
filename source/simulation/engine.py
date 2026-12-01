@@ -107,6 +107,7 @@ def _step_preview_ode(t, props, active_bones):
             rest_root, rest_tip = Vector(rest[0]), Vector(rest[-1])
             params["chain_segments"] = len(rest) - 1
             params["authored_chain"] = rest
+            params["hair_colliders"] = _PREVIEW_CACHE.get("hair_colliders", [])
         params["rest_root"] = rest_root
         params["rest_tip"] = rest_tip
         if side_sign is None:

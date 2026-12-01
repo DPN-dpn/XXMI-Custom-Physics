@@ -108,7 +108,7 @@ def _export_physics_state_buf(export_dir, idx, num_bones=1, track_object_frame=F
     if chain_nodes:
         total_slots = bones * (8 + 17) + 24 + 3
         if track_object_frame:
-            total_slots += 25 * bones  # world rotations, angular velocities and skinning rotations
+            total_slots += 25 * bones + 14  # world state (25*N) + H_live/H_rest (2) + live colliders (12)
     else:
         total_slots = bones * 8 + (21 if track_object_frame else 16)
     with open(out_path, 'wb') as f:

@@ -181,7 +181,7 @@ def eval_hair_chain_vertex_disp(
     return d_local
 
 
-def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_turn=(0., 0., 0.), *, wide=False):
+def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_turn=(0., 0., 0.), *, wide=False, colliders=None):
     """Root-centered XPBD hair chain solver matching HLSL SimulateStrandNodes."""
     import numpy as np
     from ....core.root_rotation import quaternion_product, rotate_vectors
@@ -270,6 +270,17 @@ def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_
         raw_spin = limit(turn / max(dt, 1e-4), 16.0)
         for i in range(count):
             V[i + 1] -= np.cross(raw_spin, P[i + 1]) * 0.35
+
+    root_colliders = []
+    if colliders:
+        root_origin = rest[0]
+        for cx, cy, cz, radius in colliders[:12]:
+            r_val = float(radius)
+            if r_val > 1e-5:
+                root_colliders.append((
+                    np.array((float(cx), float(cy), float(cz)), dtype=np.float64) - root_origin,
+                    r_val,
+                ))
 
     substeps = 6
     h = dt / float(substeps)
@@ -388,6 +399,17 @@ def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_
             V_pred[i + 1] = limit(V[i + 1] + accel * h, 10.0)
             P[i + 1] += V_pred[i + 1] * h
 
+            if root_colliders:
+                for col_c, col_r in root_colliders:
+                    to_p = P[i + 1] - col_c
+                    dist = float(np.linalg.norm(to_p))
+                    if dist < col_r and dist > 1e-6:
+                        n = to_p / dist
+                        P[i + 1] = col_c + n * col_r
+                        vn = float(np.dot(V_pred[i + 1], n))
+                        if vn < 0.0:
+                            V_pred[i + 1] = V_pred[i + 1] - n * vn
+
         for i in range(count):
             u = float(arc_lens[i]) / max(total_len, 1e-5)
             share = float(seg_lens[i]) / max(total_len, 1e-5)
@@ -402,7 +424,23 @@ def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_
             clamped_dir = clamp_cone(direction, cone_ref, max_cone)
             hit_cone = float(np.dot(direction, clamped_dir)) < 0.9999
             direction = clamped_dir
-            P[i + 1] = P[i] + direction * seg_lens[i]
+            p_final = P[i] + direction * seg_lens[i]
+            if root_colliders:
+                for col_c, col_r in root_colliders:
+                    to_p = p_final - col_c
+                    dist = float(np.linalg.norm(to_p))
+                    if dist < col_r and dist > 1e-6:
+                        n = to_p / dist
+                        p_final = col_c + n * col_r
+                        pushed = p_final - P[i]
+                        p_len = float(np.linalg.norm(pushed))
+                        if p_len > 1e-6:
+                            direction = pushed / p_len
+                            p_final = P[i] + direction * seg_lens[i]
+                        vn = float(np.dot(V_pred[i + 1], n))
+                        if vn < 0.0:
+                            V_pred[i + 1] = V_pred[i + 1] - n * vn
+            P[i + 1] = p_final
             v_tan = V_pred[i + 1] - direction * float(np.dot(V_pred[i + 1], direction))
             if hit_cone:
                 out_wall = direction - cone_ref * float(np.dot(direction, cone_ref))

@@ -492,13 +492,14 @@ void main(uint3 threadID : SV_DispatchThreadID) {{
     return hlsl_code
 
 
-def inject_physics_zzmi(ini_path, matched_buffers, props, master_idx=None, num_bones=1, custom_blend_map=None, *, has_morph_frames=False, has_chain_frames=False, skinning_bindings=None):
+def inject_physics_zzmi(ini_path, matched_buffers, props, master_idx=None, num_bones=1, custom_blend_map=None, *, has_morph_frames=False, has_chain_frames=False, skinning_bindings=None, body_collider_entries=None):
     with open(ini_path, 'r', encoding='utf-8') as f:
         raw_lines = f.readlines()
 
     clean_lines, _ = _clean_injected_lines(raw_lines)
 
     skinning_bindings = skinning_bindings or {}
+    body_collider_entries = list(body_collider_entries or ())
     use_debug = bool(getattr(props, "debug_mode", False) or skinning_bindings)
     toggle_key = getattr(props, "debug_toggle_key", "h").strip() or "h"
 
@@ -519,6 +520,18 @@ def inject_physics_zzmi(ini_path, matched_buffers, props, master_idx=None, num_b
     motion_injected = False
 
     motion_insert_idx = _find_motion_insert_index(clean_lines, master_draw_sec)
+    body_col_insert_map = {}
+    active_body_cols = []
+    seen_body_secs = {master_draw_sec}
+    for b_idx, b_fname, b_draw_sec in body_collider_entries:
+        b_sec_low = (b_draw_sec or "").lower()
+        if not b_sec_low or b_sec_low in seen_body_secs:
+            continue
+        ins_idx = _find_motion_insert_index(clean_lines, b_sec_low)
+        if ins_idx >= 0:
+            body_col_insert_map[ins_idx] = (b_idx, b_fname, b_draw_sec)
+            active_body_cols.append((b_idx, b_fname, b_draw_sec))
+            seen_body_secs.add(b_sec_low)
 
     runtime_guard = available("ZZMI")
     physics_guard = f"{runtime_guard} && $xxmi_phys_enable == 1" if use_debug else runtime_guard
@@ -548,6 +561,17 @@ def inject_physics_zzmi(ini_path, matched_buffers, props, master_idx=None, num_b
             out_lines.append(f"{indent}endif\n")
             out_lines.append(f"{indent}; [XXMI-PHYSICS-MOTION-END]\n")
             motion_injected = True
+
+        # 분리 버퍼(Body/Head 등) 실시간 충돌체 추적 패스 주입
+        if line_no in body_col_insert_map:
+            b_idx, _, _ = body_col_insert_map[line_no]
+            indent = line[:len(line) - len(line.lstrip())]
+            out_lines.append(f"{indent}; [XXMI-PHYSICS-MOTION-START]\n")
+            out_lines.append(f"{indent}if {physics_guard}\n")
+            out_lines.append(f"{indent}    ResourceLiveBody_{b_idx} = copy vb0\n")
+            out_lines.append(f"{indent}    run = CommandListPhysicsBodyCol_{b_idx}\n")
+            out_lines.append(f"{indent}endif\n")
+            out_lines.append(f"{indent}; [XXMI-PHYSICS-MOTION-END]\n")
 
         # 본 플러그인이 생성한 커스텀 Blend 버퍼(vb2)가 있는 경우 재매핑 교체
         if custom_blend_map and (ll.startswith("vb2 ") or ll.startswith("vb2=")) and "resourcecustomphysicsblend_" not in ll and "resourcecustomphysicshairblend_" not in ll:
@@ -696,6 +720,25 @@ filename = CustomPhysics\\CustomPhysicsMap_{idx}.buf
 type = StructuredBuffer
 stride = 40
 filename = {buf_filename}
+
+"""
+
+    for b_idx, b_fname, _ in active_body_cols:
+        footer += f"""[CommandListPhysicsBodyCol_{b_idx}]
+cs-t50 = ref ResourceLiveBody_{b_idx}
+cs-t55 = ref ResourcePhysicsMotionConfig_{master_idx}
+cs-t56 = ref ResourcePhysicsColTrack_{b_idx}
+cs-u6 = ResourcePhysicsState_{master_idx}
+{run_shader("ZZMI", "Track")}
+cs-t56 = null
+cs-t55 = null
+cs-u6 = null
+cs-t50 = null
+
+{shader_resources(f"ResourcePhysicsColTrack_{b_idx}", f"CustomPhysicsColTrack_{b_idx}")}[ResourceLiveBody_{b_idx}]
+type = StructuredBuffer
+stride = 40
+filename = {b_fname}
 
 """
 

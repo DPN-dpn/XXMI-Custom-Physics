@@ -179,6 +179,11 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
         _PREVIEW_CACHE["active_bones"] = active_bones
         _PREVIEW_CACHE["morph_frames"] = morph_frames
         _PREVIEW_CACHE["chains"] = chains
+        if chains:
+            from ..core.hair_colliders import fit_hair_colliders
+            _PREVIEW_CACHE["hair_colliders"] = fit_hair_colliders(context, props, chains)
+        else:
+            _PREVIEW_CACHE["hair_colliders"] = []
         if morph_frames or chains:
             _PREVIEW_CACHE["pose_snapshot"] = capture_pose(context, physics_rig(props), morph_frames)
         _PREVIEW_CACHE["norm_factor"] = (1.0 / global_peak_w) if global_peak_w > 0.05 else 1.0

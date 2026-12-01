@@ -306,7 +306,7 @@ void main(uint3 threadID : SV_DispatchThreadID) {{
     return motion, deform
 
 
-def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_bones=1, *, has_morph_frames=False, has_chain_frames=False, skinning_bindings=None):
+def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_bones=1, *, has_morph_frames=False, has_chain_frames=False, skinning_bindings=None, body_collider_entries=None):
     """
     SRMI .ini 파일에 커스텀 물리 셰이더 및 리소스 주입 (N-Bone 지원)
     """
@@ -339,6 +339,14 @@ def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_b
         blend_sec_name = entry[7].strip().lower()
         if blend_sec_name:
             blend_sec_map[blend_sec_name] = entry
+
+    body_col_sec_map = {}
+    for b_idx, b_fname, b_draw_sec in (body_collider_entries or ()):
+        b_sec_low = (b_draw_sec or "").strip().lower()
+        if b_sec_low and b_sec_low != master_draw_sec and b_sec_low not in body_col_sec_map:
+            body_col_sec_map[b_sec_low] = (b_idx, b_fname, b_draw_sec)
+    injected_body_cols = []
+    body_col_done = set()
 
     out_lines = []
     current_sec = None
@@ -395,6 +403,20 @@ def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_b
                 out_lines.append(f"{indent}endif\n")
                 out_lines.append(f"{indent}; [XXMI-PHYSICS-MOTION-END]\n")
                 motion_injected = True
+
+        # 2b. 분리 버퍼(Body/Head 등) 실시간 충돌체 추적 패스 주입
+        if current_sec and current_sec.lower() in body_col_sec_map and current_sec.lower() not in body_col_done:
+            if ll.startswith("drawindexed") or ll.startswith("draw "):
+                b_idx, b_fname, b_draw_sec = body_col_sec_map[current_sec.lower()]
+                indent = line[:len(line) - len(line.lstrip())]
+                out_lines.append(f"{indent}; [XXMI-PHYSICS-MOTION-START]\n")
+                out_lines.append(f"{indent}if {physics_guard}\n")
+                out_lines.append(f"{indent}    ResourceLiveBody_{b_idx} = copy vb0\n")
+                out_lines.append(f"{indent}    run = CommandListPhysicsBodyCol_{b_idx}\n")
+                out_lines.append(f"{indent}endif\n")
+                out_lines.append(f"{indent}; [XXMI-PHYSICS-MOTION-END]\n")
+                body_col_done.add(current_sec.lower())
+                injected_body_cols.append((b_idx, b_fname, b_draw_sec))
 
         out_lines.append(line)
 
@@ -478,6 +500,25 @@ filename = {buf_filename}
 type = StructuredBuffer
 stride = 4
 filename = CustomPhysics/CustomPhysicsMap_{idx}.buf
+
+"""
+
+    for b_idx, b_fname, _ in injected_body_cols:
+        footer += f"""[CommandListPhysicsBodyCol_{b_idx}]
+cs-t50 = ref ResourceLiveBody_{b_idx}
+cs-t55 = ref ResourcePhysicsConfig_{master_idx}
+cs-t56 = ref ResourcePhysicsColTrack_{b_idx}
+cs-u6 = ResourcePhysicsState_{master_idx}
+{run_shader("SRMI", "Track")}
+cs-t56 = null
+cs-t55 = null
+cs-u6 = null
+cs-t50 = null
+
+{shader_resources(f"ResourcePhysicsColTrack_{b_idx}", f"CustomPhysicsColTrack_{b_idx}")}[ResourceLiveBody_{b_idx}]
+type = StructuredBuffer
+stride = 40
+filename = {b_fname}
 
 """
 

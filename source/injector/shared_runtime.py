@@ -169,6 +169,41 @@ def export_actor_anchors(export_dir, idx, positions, eligible, head_eligible=Non
     (Path(export_dir) / f"CustomPhysicsTrack_{idx}.buf").write_bytes(pack(f"<{len(indices)}I", *indices))
 
 
+def append_live_colliders_to_track(export_dir, idx, bindings):
+    """Append inline live collider vertex pairs to CustomPhysicsTrack_{idx}.buf."""
+    from ..core.hair_colliders import LIVE_COL_MAGIC_INLINE, MAX_COLLIDERS
+
+    if not bindings:
+        return
+    track_path = Path(export_dir) / f"CustomPhysicsTrack_{idx}.buf"
+    if not track_path.is_file():
+        return
+    raw = bytearray(track_path.read_bytes())
+    # Ensure at least 6 uints (actor + head triangles) precede the inline collider block.
+    while len(raw) < 24:
+        raw.extend(pack("<I", 0))
+    items = list(bindings)[:MAX_COLLIDERS]
+    raw.extend(pack("<2I", LIVE_COL_MAGIC_INLINE, len(items)))
+    for slot_ci, vA, vB, rad_buf in items:
+        raw.extend(pack("<3If", int(slot_ci), int(vA), int(vB), float(rad_buf)))
+    track_path.write_bytes(bytes(raw))
+
+
+def export_body_collider_track(export_dir, idx, bindings):
+    """Write standalone collider-only track buffer for split-buffer Body/Head draw sections."""
+    from ..core.hair_colliders import LIVE_COL_MAGIC_BODY, MAX_COLLIDERS
+
+    items = list(bindings or ())[:MAX_COLLIDERS]
+    if not items:
+        return None
+    payload = bytearray(pack("<2I", LIVE_COL_MAGIC_BODY, len(items)))
+    for slot_ci, vA, vB, rad_buf in items:
+        payload.extend(pack("<3If", int(slot_ci), int(vA), int(vB), float(rad_buf)))
+    out_path = Path(export_dir) / f"CustomPhysicsColTrack_{idx}.buf"
+    out_path.write_bytes(bytes(payload))
+    return out_path
+
+
 ACTOR_MOTION_HLSL = """
 float3 LiveToRestVector(float3 v, float time, uint boneCount)
 {
@@ -299,13 +334,15 @@ void ApplyMorphSwing(inout Vertex v, float4 real, float4 dual)
 """
 
 
-def export_chain_frames(export_dir, idx, names, chains, world_to_buffer, props):
+def export_chain_frames(export_dir, idx, names, chains, world_to_buffer, props, colliders=None):
     from mathutils import Vector
     from ..core.chain_skinning import MAX_SEGMENTS
+    from ..core.hair_colliders import MAX_COLLIDERS
     from ..core import get_bone_plugin
     from ..bone.data import get_bone_params
 
-    payload = bytearray(pack("<4f", 31711.0, 0.0, 0.0, 0.0))
+    colliders = list(colliders or ())[:MAX_COLLIDERS]
+    payload = bytearray(pack("<4f", 31711.0, float(len(colliders)), 0.0, 0.0))
     for name in names:
         if name not in chains:
             payload.extend(bytes(16 * (MAX_SEGMENTS + 1)))
@@ -321,6 +358,13 @@ def export_chain_frames(export_dir, idx, names, chains, world_to_buffer, props):
             payload.extend(pack("<4f", *position, metadata[i] if i < len(metadata) else 0))
         for i in range(len(positions), MAX_SEGMENTS + 1):
             payload.extend(pack("<4f", 0, 0, 0, metadata[i] if i < len(metadata) else 0))
+
+    if colliders:
+        buf_scale = max(1e-5, (world_to_buffer.to_3x3() @ Vector((1.0, 0.0, 0.0))).length)
+        for cx, cy, cz, radius in colliders:
+            center_buf = world_to_buffer @ Vector((cx, cy, cz))
+            payload.extend(pack("<4f", center_buf.x, center_buf.y, center_buf.z, float(radius) * buf_scale))
+
     (Path(export_dir) / f"CustomPhysicsChainFrames_{idx}.buf").write_bytes(payload)
 
 
@@ -340,9 +384,19 @@ uint ChainSegmentCount(uint bone, uint boneCount)
 {
     uint rows, stride;
     ChainFrames.GetDimensions(rows, stride);
-    if (rows != boneCount * 9 + 1 || ChainFrames[0].x != 31711.0)
+    if (rows < boneCount * 9 + 1 || ChainFrames[0].x != 31711.0)
         return 0;
     return min(8u, (uint)ChainFrames[1 + bone * 9].w);
+}
+
+uint ChainColliderCount(uint boneCount)
+{
+    uint rows, stride;
+    ChainFrames.GetDimensions(rows, stride);
+    if (rows < boneCount * 9 + 1 || ChainFrames[0].x != 31711.0)
+        return 0;
+    uint count = min(12u, (uint)ChainFrames[0].y);
+    return (rows >= boneCount * 9 + 1 + count) ? count : 0;
 }
 
 """
