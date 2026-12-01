@@ -177,7 +177,7 @@ class XXMI_PG_bone_item(bpy.types.PropertyGroup):
     )
     gravity_factor: bpy.props.FloatProperty(
         name="중력 계수",
-        description="중력 계수 (기본 0.0)",
+        description="월드 아래 방향으로 자연스럽게 늘어지는 중력 무게감입니다 (0.0이면 무중력)",
         default=0.0,
         min=0.0,
         max=2.0,

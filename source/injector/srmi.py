@@ -1,7 +1,7 @@
 from ..bone.data import physical_bone_items
 import os
 from ..bone.data import get_bone_params
-from .ini_parser import _clean_injected_lines, backup_ini_file
+from .ini_parser import _clean_injected_lines
 from .native_skinning import skinning_override_lines, skinning_resource_sections
 from .shared_runtime import (
     ACTOR_MOTION_HLSL,

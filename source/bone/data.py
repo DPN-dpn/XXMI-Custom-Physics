@@ -152,6 +152,9 @@ def apply_bone_type_defaults(target, bone_type=None, chain_segments=None):
             target._suppress_plugin_update = False
 
     target.lock_registered_verts = True
+    if (btype.startswith("HAIR_") and hasattr(target, "preserve_native_skinning")
+            and not target.is_property_set("preserve_native_skinning")):
+        target.preserve_native_skinning = False
     plugin = get_bone_plugin(btype)
     plugin.apply_defaults(target)
 

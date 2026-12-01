@@ -134,7 +134,7 @@ def _step_preview_ode(t, props, active_bones):
         plugin = get_bone_plugin(btype)
         preview_vel = raw_vel * 0.8 if plugin.preview_uses_shader_coordinates else anim_vel
         if plugin.shader_chain_motion_call and bn in chains:
-            preview_vel = raw_vel * 5.0
+            preview_vel = raw_vel * 2.5
         disps_out[bn] = plugin.simulate_preview_step(
             b_st, preview_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt,
             stiff, damp, inertia, idle, speed, params
@@ -218,8 +218,12 @@ def preview_frame_handler(scene, depsgraph=None):
     chain_poses = {}
     for name, (segments, rest) in chains.items():
         meta = bone_meta[name]
+        posed = meta["b_st"].get("chain_posed")
+        rotations = meta["b_st"].get("chain_rotations")
         angles = meta["b_st"].get("chain_angles")
-        if angles is not None:
+        if posed is not None and rotations is not None:
+            pass
+        elif angles is not None:
             posed, rotations = pose_joint_chain(rest, angles * meta["strength"])
         else:
             lengths = np.linalg.norm(np.diff(rest, axis=0), axis=1)

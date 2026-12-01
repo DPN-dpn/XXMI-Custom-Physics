@@ -115,6 +115,31 @@ class HairAhogeBonePlugin(BoneTypePlugin):
         }
 
     @classmethod
+    def apply_defaults(cls, target) -> None:
+        if hasattr(target, "hair_root_pin"):
+            target.hair_root_pin = 0.30
+        target.stiffness = 0.65
+        target.peak_weight = 0.85
+        target.falloff_power = 1.00
+        target.smooth_iterations = 2
+
+        if hasattr(target, "hair_swing"):
+            target.hair_swing = 0.95
+            target.hair_whip = 1.15
+            target.hair_wave = 0.55
+            target.hair_tension = 1.65
+            target.hair_drag = 0.42
+            target.hair_inertia = 1.30
+            target.hair_wind = 0.45
+
+        target.gravity_factor = 0.0
+        target.strength = 0.95
+        target.speed = 1.65
+        target.damping = 0.42
+        target.inertia = 1.30
+        target.idle_motion = 0.45
+
+    @classmethod
     def serialize_item(cls, item) -> dict:
         return {
             "chain_segments": int(getattr(item, "chain_segments", 2)),

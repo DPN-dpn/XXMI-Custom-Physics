@@ -18,7 +18,7 @@
 
 캐릭터 INI에서 상태와 설정을 바인딩한 뒤 `XXMIPhysicsZZMIV1` 또는 `XXMIPhysicsSRMIV1` 네임스페이스의 셰이더를 호출합니다. 변형 패스는 `t57`로 모핑 프레임, `t58`로 헤어 체인을 읽습니다. 새 주입에는 라이브러리 셰이더가 복제되지 않습니다. [설정 레이아웃과 바인딩](../source/injector/shared_runtime.py) · [ZZMI](../source/injector/zzmi.py) · [SRMI](../source/injector/srmi.py)
 
-SRMI 헤어 체인 주입은 머리 드로우에서 `Travel`을 호출해 캐릭터 이동 속도와 메쉬 회전을 상태 버퍼에 기록합니다. 이후 스키닝 경로의 `Track`, `Motion`, `Deform`이 앵커와 마디 상태를 갱신하고 정점 출력을 만듭니다. 마디별 월드 회전이 들어가는 상태 버퍼는 새 애드온으로 재주입할 때 생성됩니다.
+SRMI 헤어 체인 주입은 해당 메쉬의 드로우에서 `Travel`을 호출해 캐릭터 이동 속도와 메쉬 회전을 상태 버퍼에 기록합니다. 이후 스키닝 경로의 `Track`, `Motion`, `Deform`이 앵커와 마디 상태를 갱신하고 정점 출력을 만듭니다. 마디별 월드 회전이 들어가는 상태 버퍼는 새 애드온으로 재주입할 때 생성됩니다.
 
 헤어 슬롯의 **바닐라 웨이트 영향**을 끄면 지배적인 커스텀 웨이트가 그 슬롯에 속한 정점만 별도 Blend 버퍼로 내보냅니다. 뿌리 주변 원본 웨이트로 지지 본을 찾고, 영향이 겹칠 때는 가장 큰 정규화 웨이트를 비교합니다. 동률이면 원본 스키닝을 유지합니다. 커스텀 물리 ON 분기에서만 ZZMI의 `vb2` 또는 SRMI의 `vb2`·`Resource\SRMI\BlendBuffer`를 교체합니다. [헤어 스키닝 바인딩](../source/injector/native_skinning.py)
 

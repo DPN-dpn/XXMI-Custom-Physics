@@ -424,81 +424,76 @@ float3 LimitStrandVector(float3 value, float maxLength)
     return value * min(1.0, maxLength / max(length(value), 1e-8));
 }
 
-#ifdef XXMI_WORLD_CHAIN_FOLLOW
-float4 Prod(float4 a,float4 b) {
-    return float4(a.w*b.xyz+b.w*a.xyz+cross(a.xyz,b.xyz),a.w*b.w-dot(a.xyz,b.xyz));
-}
-float4 Inv(float4 q){return float4(-q.xyz,q.w);}
-float4 ExpAngle(float3 a){float r=length(a);return float4(a*(r<1e-6?.5:sin(r*.5)/r),cos(r*.5));}
-float3 LogAngle(float4 q){if(q.w<0)q=-q;float r=length(q.xyz);return q.xyz*(r<1e-6?2:2*atan2(r,q.w)/r);}
-float4 FrameQuaternion(float3x3 m){
-    float4 d=float4(1+m[0][0]-m[1][1]-m[2][2],1-m[0][0]+m[1][1]-m[2][2],1-m[0][0]-m[1][1]+m[2][2],1+m[0][0]+m[1][1]+m[2][2]);
-    float3 s=float3(m[0][1]+m[1][0],m[0][2]+m[2][0],m[1][2]+m[2][1]);
-    float3 a=float3(m[2][1]-m[1][2],m[0][2]-m[2][0],m[1][0]-m[0][1]);
-    float k=max(max(d.x,d.y),max(d.z,d.w));
-    return normalize(k==d.w?float4(a,d.w):k==d.x?float4(d.x,s.x,s.y,a.x):k==d.y?float4(s.x,d.y,s.z,a.y):float4(s.y,s.z,d.z,a.z));
+float4 StrandQuatProd(float4 a, float4 b)
+{
+    return float4(a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz), a.w * b.w - dot(a.xyz, b.xyz));
 }
 
-void UpdateStrandFollow(uint bone, uint base, uint count, float dt, bool fresh, float3 angles[8]) {
-    uint headSlot=25*NUM_BONES+24, objectSlot=8*NUM_BONES+13, restSlot=8*NUM_BONES+21;
-    uint extra=headSlot+3+25*bone;
-    uint rows, stride;
-    PhysState.GetDimensions(rows, stride);
-    if (rows < extra + 25) return;
-#ifdef XXMI_SRMI_DRAW_FRAME
-    // Travel stores velocity before the three mesh-to-world rotation rows.
-    objectSlot++;
-    float age = PhysState[headSlot].w - PhysState[objectSlot].w;
-    if (PhysState[objectSlot].w <= 0 || age < 0 || age > 0.075) {
-        PhysState[extra].w = 0;
-        return;
-    }
-#endif
-    PhysState[extra].w = (PhysState[headSlot+1].w > .5 && PhysState[restSlot].w == 2) ? PhysState[extra].w : 0;
-    float3 x=PhysState[headSlot].xyz,y=PhysState[headSlot+1].xyz;
-    float3x3 rest=float3x3(PhysState[restSlot].xyz,PhysState[restSlot+1].xyz,PhysState[restSlot+2].xyz);
-    float3x3 world=float3x3(PhysState[objectSlot].xyz,PhysState[objectSlot+1].xyz,PhysState[objectSlot+2].xyz);
-    if(PhysState[headSlot+1].w>.5 && PhysState[restSlot].w==2){
-      float4 head=FrameQuaternion(transpose(mul(mul(transpose(rest),float3x3(x,y,cross(x,y))),world)));
-      float4 q[8]; float3 v[8]; float4 drive[8];
-      for(uint j=0;j<count;j++){
-        q[j]=fresh || PhysState[extra].w==0?head:PhysState[extra+1+j];
-        v[j]=fresh || PhysState[extra].w==0?0:PhysState[extra+9+j].xyz;
-        drive[j]=ExpAngle(angles[j]*ChainFrames[base+1].w);
-      }
-      // Transport the excess attachment rotation during abrupt changes of reference frame.
-      // Ordinary turns still propagate from the root through the simulated joints.
-      if (!fresh && PhysState[extra].w > 0) {
-          float4 previousHead = Prod(q[0], Inv(PhysState[extra+17]));
-          float3 stepAngle = LogAngle(Prod(head, Inv(previousHead)));
-          float magnitude = length(stepAngle);
-          // Scale the angular allowance with elapsed time, including at high frame rates.
-          float allowance = 10.0 * dt;
-          if (magnitude > allowance) {
-              float4 transport = ExpAngle(stepAngle * (1.0 - allowance / magnitude));
-              for (uint segment = 1; segment < count; ++segment) {
-                  q[segment] = Prod(transport, q[segment]);
-                  v[segment] = Prod(Prod(transport, float4(v[segment], 0)), Inv(transport)).xyz;
-              }
-          }
-      }
-      float h=dt/8;
-      for(uint step=0;step<8;step++){
-        q[0]=Prod(head,drive[0]);
-        for(int j=int(count)-1;j>=1;--j){
-          float3 error=LogAngle(Prod(Prod(q[j-1],drive[j]),Inv(q[j])));
-          float rate=29.0*rsqrt(1.0+0.45*float(j)/max(float(count-1),1.0)); v[j]+=(rate*rate*error-1.92*rate*v[j])*h;
-          q[j]=normalize(Prod(ExpAngle(v[j]*h),q[j]));
-        }
-      }
-      for(uint j=0;j<count;j++){
-        PhysState[extra+1+j]=q[j]; PhysState[extra+9+j]=float4(v[j],0);
-        PhysState[extra+17+j]=Prod(Inv(head),q[j]);
-      }
-      PhysState[extra]=float4(0,0,0,1);
-    }
+float4 StrandQuatInv(float4 q)
+{
+    return float4(-q.xyz, q.w);
 }
-#endif
+
+float3 StrandRotateVec(float3 v, float4 q)
+{
+    return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
+}
+
+float4 StrandExpAngle(float3 a)
+{
+    float r = length(a);
+    return float4(a * (r < 1e-6 ? 0.5 : sin(r * 0.5) / r), cos(r * 0.5));
+}
+
+float3 StrandLogAngle(float4 q)
+{
+    if (q.w < 0.0) q = -q;
+    float r = length(q.xyz);
+    return q.xyz * (r < 1e-6 ? 2.0 : 2.0 * atan2(r, q.w) / r);
+}
+
+float4 StrandFromToQuat(float3 a, float3 b)
+{
+    float d = dot(a, b);
+    if (d < -0.9999) {
+        float3 ortho = abs(a.x) < 0.9 ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0);
+        return float4(normalize(cross(a, ortho)), 0.0);
+    }
+    return normalize(float4(cross(a, b), 1.0 + d));
+}
+
+float3 StrandClampCone(float3 dir, float3 refDir, float maxAngle)
+{
+    float cosMax = cos(maxAngle);
+    float c = dot(dir, refDir);
+    if (c >= cosMax)
+        return dir;
+    float3 perp = dir - refDir * c;
+    float perpLen = length(perp);
+    if (perpLen < 1e-6)
+        return refDir;
+    return normalize(refDir * cosMax + (perp / perpLen) * sin(maxAngle));
+}
+
+float4 StrandFrameQuat(float3x3 m)
+{
+    float4 d = float4(
+        1.0 + m[0][0] - m[1][1] - m[2][2],
+        1.0 - m[0][0] + m[1][1] - m[2][2],
+        1.0 - m[0][0] - m[1][1] + m[2][2],
+        1.0 + m[0][0] + m[1][1] + m[2][2]
+    );
+    float3 s = float3(m[0][1] + m[1][0], m[0][2] + m[2][0], m[1][2] + m[2][1]);
+    float3 a = float3(m[2][1] - m[1][2], m[0][2] - m[2][0], m[1][0] - m[0][1]);
+    float k = max(max(d.x, d.y), max(d.z, d.w));
+    return normalize(
+        k == d.w ? float4(a, d.w) :
+        k == d.x ? float4(d.x, s.x, s.y, a.x) :
+        k == d.y ? float4(s.x, d.y, s.z, a.y) :
+                   float4(s.y, s.z, d.z, a.z)
+    );
+}
+
 void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3 headTurn, float time,
                          float dt, bool reset)
 {
@@ -509,104 +504,329 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
     uint base = 1 + bone * 9;
     uint state = ChainNodeStateBase(bone);
     float4 last = PhysState[state];
-    float3 angles[8];
-    float3 angularVelocities[8];
-    float arcLengths[8];
-    float3 axes[8];
-    float totalLength = 0;
-    bool fresh = reset || last.w != 2.0;
+
+#ifdef XXMI_ZZMI_Z_UP
+    float3 restUp = float3(0.0, 0.0, 1.0);
+#else
+    float3 restUp = float3(0.0, 1.0, 0.0);
+#endif
+
+    // Resolve Rest -> World attachment rotation matrix when world tracking is available.
+    bool useWorld = false;
+    uint extra = 0;
+    float3x3 M_rest_to_world = float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
+    float3 worldUp = restUp;
+    float4 headQuat = float4(0.0, 0.0, 0.0, 1.0);
+
+#ifdef XXMI_WORLD_CHAIN_FOLLOW
+    uint headSlot = 25 * NUM_BONES + 24;
+    uint objectSlot = 8 * NUM_BONES + 13;
+    uint restSlot = 8 * NUM_BONES + 21;
+    extra = headSlot + 3 + 25 * bone;
+    uint rows, stride;
+    PhysState.GetDimensions(rows, stride);
+    if (rows >= extra + 25) {
+#ifdef XXMI_SRMI_DRAW_FRAME
+        objectSlot++;
+        float age = PhysState[headSlot].w - PhysState[objectSlot].w;
+        bool sampleValid = PhysState[objectSlot].w > 0.0 && age >= 0.0 && age <= 0.075
+                        && PhysState[headSlot + 1].w > 0.5 && PhysState[restSlot].w == 2.0;
+        if (!sampleValid)
+            return;
+#else
+        bool sampleValid = PhysState[headSlot + 1].w > 0.5 && PhysState[restSlot].w == 2.0;
+        if (!sampleValid)
+            PhysState[extra].w = 0.0;
+#endif
+        if (sampleValid) {
+            float3 hx = PhysState[headSlot].xyz;
+            float3 hy = PhysState[headSlot + 1].xyz;
+            float3x3 restBasis = float3x3(PhysState[restSlot].xyz, PhysState[restSlot + 1].xyz, PhysState[restSlot + 2].xyz);
+            float3x3 liveHead = float3x3(hx, hy, cross(hx, hy));
+            float3x3 worldMat = float3x3(PhysState[objectSlot].xyz, PhysState[objectSlot + 1].xyz, PhysState[objectSlot + 2].xyz);
+            M_rest_to_world = mul(mul(transpose(restBasis), liveHead), worldMat);
+            // Both ZZMI and SRMI run in Unity world space (+Y up).
+            worldUp = float3(0.0, 1.0, 0.0);
+            headQuat = StrandFrameQuat(transpose(M_rest_to_world));
+            useWorld = true;
+        }
+    }
+#endif
+
+    // Read authored rest chain geometry into a single packed array: xyz = world rest axis, w = segment length.
+    float4 worldRest[8];
+    float totalLen = 0.0;
     for (uint i = 0; i < count; ++i) {
         float3 edge = ChainFrames[base + i + 1].xyz - ChainFrames[base + i].xyz;
-        float segmentLength = max(length(edge), 1e-5);
-        axes[i] = edge / segmentLength;
-        totalLength += segmentLength;
-        arcLengths[i] = totalLength;
-        angles[i] = fresh ? 0 : ChainNodeOffset(bone, i);
-        angularVelocities[i] = fresh ? 0 : PhysState[state + 2 + i * 2].xyz;
+        float segLen = max(length(edge), 1e-5);
+        worldRest[i] = float4(normalize(mul(edge / segLen, M_rest_to_world)), segLen);
+        totalLen += segLen;
     }
 
-    float3 input = LimitStrandVector(inputVelocity, 8.0);
-    if (!fresh) {
-        float3 turn = LimitStrandVector(headTurn, 0.35) * saturate(cfg.inertia_scale);
-        for (uint joint = 0; joint < count; ++joint) {
-            float depth = arcLengths[joint] / max(totalLength, 1e-5);
-            float start = joint > 0 ? arcLengths[max(joint, 1u) - 1] : 0;
-            float share = (arcLengths[joint] - start) / max(totalLength, 1e-5);
-            float3 bendTurn = turn - axes[joint] * dot(axes[joint], turn);
-            angles[joint] -= bendTurn * (share * depth * 1.65);
+    // Load or initialize root-centered particle positions & velocities.
+    bool fresh = reset || last.w != 2.0 || (useWorld && PhysState[extra].w < 0.5);
+    float3 P[9];
+    float3 V[9];
+    P[0] = float3(0.0, 0.0, 0.0);
+    V[0] = float3(0.0, 0.0, 0.0);
+
+    float3 rawSpin = float3(0.0, 0.0, 0.0);
+    if (fresh) {
+        for (uint i = 0; i < count; ++i) {
+            P[i + 1] = P[i] + worldRest[i].xyz * worldRest[i].w;
+            V[i + 1] = float3(0.0, 0.0, 0.0);
         }
-    }
-    float3 previous = fresh ? input : last.xyz;
-    float3 filtered = lerp(previous, input, 1.0 - exp(-14.0 * dt));
-    float3 acceleration = LimitStrandVector((filtered - previous) / dt, 18.0);
-    float speed = length(filtered);
-    float movement = smoothstep(0.15, 3.5, speed);
-#ifdef XXMI_ZZMI_Z_UP
-    float3 up = float3(0, 0, 1);
-#else
-    float3 up = float3(0, 1, 0);
-#endif
-    float3 airflow = -filtered / (1.0 + speed / 3.5);
-    bool isWide = cfg.bone_type == 3;
-    float3 wind = (airflow * 0.72 + up * (1.6 * movement)) * cfg.inertia_scale;
-    if (!isWide) {
-        float airTime = time - floor(time / 12.5) * 12.5;
-        float lateral = ChainFrames[base].x;
-        float pressure = 0;
-        [unroll] for (uint k = 1; k <= 3; ++k) {
-            float harmonic = float(k);
-            pressure += sin(airTime * (6.28318530718 / 12.5) *
-                            (harmonic * harmonic + 4.0) + harmonic * (1.7 + 4.0 * lateral)) / (harmonic + 1.0);
+    } else if (useWorld) {
+        for (uint i = 0; i < count; ++i) {
+            P[i + 1] = PhysState[extra + 1 + i].xyz;
+            V[i + 1] = PhysState[extra + 9 + i].xyz;
         }
-        wind += (up * 3.3 + airflow * 0.43) * (pressure * movement * cfg.idle_scale);
-    }
-    float authoredOmega = max(1.0, sqrt(cfg.stiff_k));
-    float omegaBase = clamp(authoredOmega * 1.65, 7.0, 22.0);
-    float dampingRatio = clamp(cfg.damp_c / (2.0 * authoredOmega), 0.52, 1.15);
-    float subDt = dt * 0.25;
-    [unroll]
-    for (uint step = 0; step < 4; ++step) {
-        for (int index = (int)count - 1; index >= 0; --index) {
-            uint i = (uint)index;
-            float u = arcLengths[i] / max(totalLength, 1e-5);
-            float prevArc = i > 0 ? arcLengths[max(i, 1u) - 1] : 0;
-            float share = (arcLengths[i] - prevArc) / max(totalLength, 1e-5);
-            float omega = clamp(omegaBase * (1.22 - 0.72 * u), 3.0, 22.0);
-            float3 parent = 0;
-            if (i > 0)
-                parent = angles[i - 1];
-            float3 axis = axes[i];
-            float3 idle = float3(sin(time * 3.2 - u * 2.5), 0, cos(time * 2.1 - u * 2.5));
-            float3 bend = cross(axis, wind + idle * (0.04 * cfg.idle_scale));
-            float midpoint = u - 0.5 * share;
-            float phase = time * 12.0 - midpoint * 4.8 + ChainFrames[base].x * 2.0;
-            float3 pitchAxis = cross(axis, up);
-            pitchAxis /= max(length(pitchAxis), 0.45);
-            float wave = sin(phase) + 0.28 * sin(phase * 2.0 + 0.6);
-            float waveAngle = isWide ? min(0.40, 4.8 * share * movement * cfg.idle_scale * (0.8 + 2.2 * midpoint)) : 0;
-            float3 target = bend * (0.40 * share) + pitchAxis * (wave * waveAngle)
-                          + (parent - axis * dot(parent, axis)) * 0.24;
-            float3 torque = cross(axis, -acceleration) * cfg.inertia_scale * share * 0.85;
-            float3 force = (target - angles[i]) * omega * omega
-                         - angularVelocities[i] * (2 * omega * dampingRatio) + torque;
-            angularVelocities[i] = LimitStrandVector(angularVelocities[i] + force * subDt, 4.0);
-            float3 predicted = angles[i] + angularVelocities[i] * subDt;
-            float limit = min(0.44, share * 1.8);
-            angles[i] = LimitStrandVector(predicted, limit);
-            if (length(predicted) > limit) {
-                float3 outward = normalize(predicted);
-                angularVelocities[i] -= outward * max(0, dot(outward, angularVelocities[i]));
+        // Measure head/body angular velocity for centrifugal flare; transport only on extreme cutscene snaps (> ~70 deg/frame).
+        float4 prevHead = StrandExpAngle(PhysState[extra].xyz);
+        float3 stepAngle = StrandLogAngle(StrandQuatProd(headQuat, StrandQuatInv(prevHead)));
+        float mag = length(stepAngle);
+        float allowance = max(1.2, 50.0 * dt);
+        if (mag > allowance) {
+            float4 transport = StrandExpAngle(stepAngle * (1.0 - allowance / mag));
+            for (uint i = 0; i < count; ++i) {
+                P[i + 1] = StrandRotateVec(P[i + 1], transport);
+                V[i + 1] = StrandRotateVec(V[i + 1], transport);
             }
+            rawSpin = LimitStrandVector((stepAngle * (allowance / mag)) / max(dt, 1e-4), 16.0);
+        } else {
+            rawSpin = LimitStrandVector(stepAngle / max(dt, 1e-4), 16.0);
+        }
+    } else {
+        // Fallback: reconstruct rest-space particle positions from stored joint angles.
+        float gain = max(ChainFrames[base + 1].w, 1e-4);
+        float4 qAcc = float4(0.0, 0.0, 0.0, 1.0);
+        for (uint i = 0; i < count; ++i) {
+            float3 edge = ChainFrames[base + i + 1].xyz - ChainFrames[base + i].xyz;
+            qAcc = normalize(StrandQuatProd(qAcc, StrandExpAngle(ChainNodeOffset(bone, i) * gain)));
+            P[i + 1] = P[i] + StrandRotateVec(edge, qAcc);
+            V[i + 1] = PhysState[state + 2 + i * 2].xyz;
+        }
+        rawSpin = LimitStrandVector(headTurn / max(dt, 1e-4), 16.0);
+    }
+
+    // Root world velocity & true world-space inertial acceleration.
+    // MUST filter & differentiate in WORLD space so turning 180 deg never rotates stored velocity with the head!
+    float3 velWorldRaw = mul(LimitStrandVector(inputVelocity, 22.0), M_rest_to_world);
+    float3 prevVelWorld = fresh ? velWorldRaw : last.xyz;
+    float3 vRootWorld = lerp(prevVelWorld, velWorldRaw, 1.0 - exp(-10.0 * dt));
+    float3 aRootWorld = LimitStrandVector((vRootWorld - prevVelWorld) / max(dt, 1e-4), 32.0);
+
+    // Physical parameters mapped 1:1 from BoneConfig & ChainFrames.
+    float inertiaScale = clamp(cfg.inertia_scale, 0.0, 2.5);
+    float windScale = clamp(cfg.idle_scale, 0.0, 2.5);
+    float swingGain = clamp(ChainFrames[base + 1].w, 0.0, 2.5);
+    float authoredOmega = max(1.0, sqrt(cfg.stiff_k));
+    float dampParam = clamp(cfg.damp_c / (2.0 * authoredOmega), 0.12, 2.0);
+    float gravityAccel = clamp(cfg.gravity_factor, 0.0, 2.5) * 5.5;
+
+    float omegaBase = clamp(authoredOmega * 1.60, 4.5, 18.0);
+    float dampRatio = clamp(dampParam * 0.95, 0.45, 1.35);
+    // Keep running wind-stream strength independent of damping so raising hair_drag only calms motion.
+    float runAeroBase = 0.45;
+    float fallDragCoeff = clamp(dampParam * 0.90, 0.22, 1.8);
+    float rootSeed = dot(ChainFrames[base].xyz, float3(7.3, 5.1, 3.7));
+    float invTotalLen = 1.0 / max(totalLen, 1e-5);
+
+    // When world head-frame tracking is unavailable, inject head-turn angular impulse directly.
+    if (!useWorld && !fresh) {
+        float3 turn = LimitStrandVector(headTurn, 0.35) * min(1.0, inertiaScale);
+        for (uint i = 0; i < count; ++i) {
+            V[i + 1] -= cross(turn / max(dt, 1e-4), P[i + 1]) * 0.35;
         }
     }
-#ifdef XXMI_WORLD_CHAIN_FOLLOW
-    UpdateStrandFollow(bone, base, count, dt, fresh, angles);
-#endif
-    for (uint node = 0; node < count; ++node) {
-        PhysState[state + 1 + node * 2] = float4(angles[node], 0);
-        PhysState[state + 2 + node * 2] = float4(angularVelocities[node], 0);
+
+    const uint SUBSTEPS = 6;
+    float h = dt / float(SUBSTEPS);
+    float invH = 1.0 / max(h, 1e-5);
+
+    [loop]
+    for (uint step = 0; step < SUBSTEPS; ++step) {
+        float3 prevSegDir = worldRest[0].xyz;
+        float3 restPosAcc = float3(0.0, 0.0, 0.0);
+        float arcAcc = 0.0;
+
+        // Integrated root-to-tip XPBD pass: predict, constrain length & cone, and update velocity per segment.
+        for (uint j = 0; j < count; ++j) {
+            float3 wAxis = worldRest[j].xyz;
+            float segLen = worldRest[j].w;
+            arcAcc += segLen;
+            float u = arcAcc * invTotalLen;
+            float share = segLen * invTotalLen;
+            restPosAcc += wAxis * segLen;
+
+            float3 localRest = wAxis;
+            float3 targetDir = wAxis;
+            if (j > 0) {
+                float4 parentDelta = StrandFromToQuat(worldRest[j - 1].xyz, prevSegDir);
+                localRest = StrandRotateVec(wAxis, parentDelta);
+                targetDir = normalize(lerp(localRest, wAxis, 0.35));
+            }
+
+            float3 P_old = P[j + 1];
+            float3 P_local = P[j] + targetDir * segLen;
+            float globalBlend = lerp(0.36, 0.05, u);
+            float3 P_target = lerp(P_local, restPosAcc, globalBlend);
+
+            float omega = clamp(omegaBase * (1.20 - 0.60 * u), 2.4, 18.0);
+            float kSpring = omega * omega;
+            float cDamp = 2.0 * omega * dampRatio;
+
+            float3 toTarget = P_target - P_old;
+            // During sharp 90-180 deg turns, the straight chord (P_target - P_old) cuts through the neck/spine,
+            // forcing the chain straight down the bottom of the pendulum sphere.
+            // Deflect the pull tangentially around the outside of the turn instead of pulling through the center.
+            float3 rOldH = P_old - worldUp * dot(P_old, worldUp);
+            float3 rTgtH = P_target - worldUp * dot(P_target, worldUp);
+            float rOldHLen = length(rOldH);
+            float rTgtHLen = length(rTgtH);
+            if (rOldHLen > 0.04 && rTgtHLen > 0.04) {
+                float horizAlign = dot(rOldH / rOldHLen, rTgtH / rTgtHLen);
+                if (horizAlign < 0.15) {
+                    float turnFactor = saturate((0.15 - horizAlign) / 1.15);
+                    float3 outH = rOldH / rOldHLen;
+                    float3 sideDir = cross(worldUp, outH);
+                    // Pick the side consistent with spin direction (or target side if spin is small).
+                    float spinSign = dot(rawSpin, worldUp);
+                    if (abs(spinSign) > 0.25) {
+                        sideDir *= (spinSign >= 0.0) ? 1.0 : -1.0;
+                    } else {
+                        sideDir *= (dot(sideDir, rTgtH) >= 0.0) ? 1.0 : -1.0;
+                    }
+                    float3 toTargetH = toTarget - worldUp * dot(toTarget, worldUp);
+                    float inward = max(0.0, -dot(toTargetH, outH));
+                    // Redirect inward spine-cutting pull gently around the shoulder without launching upward.
+                    toTarget += (outH * 0.45 + sideDir * 0.70) * (inward * turnFactor);
+                }
+            }
+
+            float3 fStiff = toTarget * kSpring - V[j + 1] * cDamp;
+            // Quiet down mild curved-running accelerations while keeping full sharp-turn & brake inertia.
+            float aMag = length(aRootWorld);
+            float aMask = smoothstep(1.8, 7.5, aMag);
+            float3 fInertia = -aRootWorld * (aMask * inertiaScale * 0.65 * (0.30 + 0.70 * u));
+            float3 fGravity = -worldUp * (gravityAccel * (0.35 + 0.65 * u));
+
+            // Natural horizontal centrifugal flare only on genuine sharp turns (smooth ramp 2.5..9 rad/s).
+            float3 fCentrifugal = float3(0.0, 0.0, 0.0);
+            float spinSpeed = length(rawSpin);
+            float spinMask = smoothstep(2.5, 9.0, spinSpeed);
+            if (spinMask > 0.001) {
+                float3 spinAxis = rawSpin / max(spinSpeed, 1e-5);
+                float3 rPerp = P_old - spinAxis * dot(P_old, spinAxis);
+                float rLen = length(rPerp);
+                float3 fallbackPerp = restPosAcc - spinAxis * dot(restPosAcc, spinAxis);
+                float fbLen = length(fallbackPerp);
+                float3 outDir = (rLen > 0.02) ? (rPerp / rLen) : ((fbLen > 1e-4) ? (fallbackPerp / fbLen) : float3(0.0, 0.0, 0.0));
+                float centMag = min(spinSpeed * spinSpeed * max(rLen, 0.16) * 0.75, 9.0) * spinMask * inertiaScale * (0.25 + 0.75 * u);
+                fCentrifugal = outDir * centMag;
+            }
+
+            // Aerodynamic drag against still world air (driven by inertiaScale; damping controlled by dampRatio/fallDragCoeff).
+            float3 vAir = vRootWorld * min(inertiaScale, 1.5) + V[j + 1] * 0.35;
+            float airSpeed = length(vAir);
+            float dragFactor = (0.55 + 0.16 * airSpeed) * (0.25 + 0.75 * u) * runAeroBase;
+            float3 fAero = -vAir * dragFactor;
+
+            // Gentle air buoyancy when hair drifts downward after being lifted.
+            float vFall = dot(V[j + 1], -worldUp);
+            if (vFall > 0.0) {
+                fAero += worldUp * (vFall * (2.5 + 1.8 * u) * fallDragCoeff);
+            }
+
+            // Optional organic ambient breeze + smooth constant-frequency running flutter.
+            float3 fWind = float3(0.0, 0.0, 0.0);
+            if (windScale > 0.001) {
+                float ph1 = time * 1.9 + rootSeed - u * 2.2;
+                float ph2 = time * 3.1 + rootSeed * 1.7 - u * 3.4;
+                float3 breeze = float3(
+                    sin(ph1) * 0.65 + cos(ph2) * 0.35,
+                    sin(ph1 * 0.7 + 1.1) * 0.15,
+                    cos(ph1 * 0.85) * 0.65 + sin(ph2 * 0.9) * 0.35
+                );
+                fWind += breeze * (0.35 * windScale * (0.30 + 0.70 * u));
+                float turbMask = smoothstep(0.6, 4.0, airSpeed);
+                if (turbMask > 0.001) {
+                    float tTurb = time * 7.0 + rootSeed * 2.3 - u * 4.2;
+                    float3 turbDir = float3(sin(tTurb), cos(tTurb * 1.27 + 0.7) * 0.45, sin(tTurb * 0.83 + 1.9));
+                    float3 airDir = vAir / max(airSpeed, 1e-5);
+                    turbDir -= airDir * dot(turbDir, airDir);
+                    fWind += turbDir * (turbMask * min(airSpeed, 10.0) * 0.16 * windScale * (0.20 + 0.80 * u));
+                }
+            }
+
+            float3 vPred = LimitStrandVector(V[j + 1] + (fStiff + fInertia + fGravity + fCentrifugal + fAero + fWind) * h, 10.0);
+            float3 pPred = P_old + vPred * h;
+
+            // Exact distance constraint + balanced root swing cone & relative child bend limit.
+            float3 diff = pPred - P[j];
+            float d = length(diff);
+            float3 dir = (d > 1e-6) ? (diff / d) : targetDir;
+            float3 coneRef = (j == 0) ? wAxis : localRest;
+            float maxCone = (j == 0)
+                ? clamp(0.72 * swingGain, 0.0, 1.05)
+                : clamp(share * (1.70 + 0.50 * u) * swingGain, 0.0, 0.48);
+            float3 clampedDir = StrandClampCone(dir, coneRef, maxCone);
+            bool hitCone = dot(dir, clampedDir) < 0.9999;
+            dir = clampedDir;
+
+            P[j + 1] = P[j] + dir * segLen;
+            // Project velocity onto tangent plane of rigid segment; on cone rim only strip outward normal velocity
+            // so hair slides freely around the shoulder instead of stalling.
+            float3 vTan = vPred - dir * dot(vPred, dir);
+            if (hitCone) {
+                float3 outWall = dir - coneRef * dot(dir, coneRef);
+                float owLen = length(outWall);
+                if (owLen > 1e-5) {
+                    outWall /= owLen;
+                    vTan -= outWall * max(0.0, dot(vTan, outWall));
+                }
+            }
+            V[j + 1] = LimitStrandVector(vTan, 8.0);
+            prevSegDir = dir;
+        }
     }
-    PhysState[state] = float4(filtered, 2);
+
+    // Convert world-space posed segments into twist-free local quaternions for Deform.hlsl.
+    float3x3 M_world_to_rest = transpose(M_rest_to_world);
+    float4 parentQ = float4(0.0, 0.0, 0.0, 1.0);
+    float gainOut = max(ChainFrames[base + 1].w, 1e-4);
+
+    for (uint s = 0; s < count; ++s) {
+        float3 restEdge = ChainFrames[base + s + 1].xyz - ChainFrames[base + s].xyz;
+        float3 restAxis = restEdge / max(length(restEdge), 1e-5);
+        float3 segWorld = P[s + 1] - P[s];
+        float segL = length(segWorld);
+        float3 dirWorld = (segL > 1e-6) ? (segWorld / segL) : worldRest[s].xyz;
+        float3 dirRest = normalize(mul(dirWorld, M_world_to_rest));
+
+        float3 expectedRest = StrandRotateVec(restAxis, parentQ);
+        float4 deltaQ = StrandFromToQuat(expectedRest, dirRest);
+        float4 nextQ = normalize(StrandQuatProd(deltaQ, parentQ));
+
+        // Relative joint angle for RigidChainDisplacement / fallback path.
+        float4 relQ = StrandQuatProd(StrandQuatInv(parentQ), nextQ);
+        float3 relAngle = StrandLogAngle(relQ) / gainOut;
+
+        PhysState[state + 1 + s * 2] = float4(relAngle, 0.0);
+        PhysState[state + 2 + s * 2] = float4(V[s + 1], 0.0);
+
+        if (useWorld) {
+            PhysState[extra + 1 + s] = float4(P[s + 1], 0.0);
+            PhysState[extra + 9 + s] = float4(V[s + 1], 0.0);
+            PhysState[extra + 17 + s] = nextQ;
+        }
+        parentQ = nextQ;
+    }
+
+    if (useWorld) {
+        PhysState[extra] = float4(StrandLogAngle(headQuat), 1.0);
+    }
+    PhysState[state] = float4(vRootWorld, 2.0);
 }
 
 // 2. 힙 모핑 본(엉덩이) 전용 물리 적분: 절제된 진폭 + 비선형 콜라겐 경화(과도한 압축·인장 방지) + 보행 스윙->상하 리프트 변환
@@ -708,7 +928,7 @@ float3 ObjectMotionVelocity(float3 root, float time) {
     float3 delta = root.x * PhysState[slot + 5].xyz + root.y * PhysState[slot + 6].xyz +
         root.z * PhysState[slot + 7].xyz + PhysState[slot + 8].xyz;
     // Ignore discontinuities independently from the skinned anchor velocity.
-    return all(isfinite(delta)) && length(delta) < 0.15 ? delta / sample.y : 0;
+    return all(isfinite(delta)) && length(delta) < max(0.25, 25.0 * sample.y) ? delta / sample.y : 0;
 }
 
 bool CurrentObjectFrame(float time) {

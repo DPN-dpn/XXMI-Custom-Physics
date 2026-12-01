@@ -170,7 +170,7 @@ float3 ObjectMotionVelocity(float3 root, float time) {{
     float3 delta = root.x * PhysState[slot + 5].xyz + root.y * PhysState[slot + 6].xyz +
         root.z * PhysState[slot + 7].xyz + PhysState[slot + 8].xyz;
     // Ignore discontinuities independently from the skinned anchor velocity.
-    return all(isfinite(delta)) && length(delta) < 0.15 ? delta / sample.y : 0;
+    return all(isfinite(delta)) && length(delta) < max(0.25, 25.0 * sample.y) ? delta / sample.y : 0;
 }}
 
 bool CurrentObjectFrame(float time) {{
@@ -493,7 +493,6 @@ void main(uint3 threadID : SV_DispatchThreadID) {{
 
 
 def inject_physics_zzmi(ini_path, matched_buffers, props, master_idx=None, num_bones=1, custom_blend_map=None, *, has_morph_frames=False, has_chain_frames=False, skinning_bindings=None):
-    backup_ini_file(ini_path)
     with open(ini_path, 'r', encoding='utf-8') as f:
         raw_lines = f.readlines()
 
@@ -645,7 +644,6 @@ cs-cb13 = ref ResourcePhysicsSavedCB13
 ResourcePhysicsSavedCB13 = null
 {f"cs-t58 = ref ResourcePhysicsChainFrames_{master_idx}" if has_chain_frames else "cs-t58 = null"}
 {run_shader("ZZMI", "Motion")}
-{f"dump = buf ResourcePhysicsState_{master_idx}" if use_debug and has_chain_frames else ""}
 cs-t58 = null
 cs-t55 = null
 cs-u6 = null

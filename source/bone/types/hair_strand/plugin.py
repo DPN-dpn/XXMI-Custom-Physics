@@ -60,8 +60,6 @@ class HairStrandBonePlugin(BoneTypePlugin):
 
     @classmethod
     def draw_weight_params(cls, layout, target) -> None:
-        layout.prop(target, "hair_root_pin", text="뿌리 고정 구간")
-        layout.prop(target, "stiffness", text="마디 굽힘 강성")
         layout.prop(target, "peak_weight", text="끝단 가중치 강도")
         layout.prop(target, "smooth_iterations", text="가닥 경계 부드러움")
         layout.prop(target, "lock_registered_verts")
@@ -71,12 +69,12 @@ class HairStrandBonePlugin(BoneTypePlugin):
         layout.prop(target, "chain_segments", text="마디(관절) 수")
         layout.separator()
         layout.prop(target, "hair_swing", text="스윙 진폭")
-        layout.prop(target, "hair_whip", text="끝단 채찍 휘어짐")
-        layout.prop(target, "hair_wave", text="S자 웨이브 파동")
         layout.prop(target, "hair_tension", text="형태 복원 텐션")
         layout.prop(target, "hair_drag", text="공기 저항 (감쇠)")
         layout.prop(target, "hair_inertia", text="고개·이동 관성")
+        layout.prop(target, "gravity_factor", text="중력 (무게감)")
         layout.prop(target, "hair_wind", text="바람 살랑임")
+        layout.prop(target, "hair_root_pin")
 
     @classmethod
     def get_operator_classes(cls) -> list:
@@ -86,43 +84,43 @@ class HairStrandBonePlugin(BoneTypePlugin):
     def get_bone_item_annotations(cls) -> dict:
         return {
             "hair_root_pin": bpy.props.FloatProperty(
-                name="뿌리 연결 완화",
-                description="고정된 뿌리와 움직이는 첫 마디 사이를 부드럽게 연결합니다. 웨이트에는 반영되지 않습니다",
+                name="뿌리 굽힘 전환",
+                description="작게 설정하면 뿌리 바로 다음부터 변형이 빠르게 살아납니다. 크게 설정하면 첫 마디에서 서서히 커집니다.",
                 default=0.08, min=0.0, max=0.65, step=1, precision=2,
             ),
             "hair_swing": bpy.props.FloatProperty(
                 name="스윙 진폭",
-                description="움직임에 따른 전체 흔들림 폭입니다",
+                description="뿌리와 각 마디가 최대로 휘어질 수 있는 허용 범위 배율입니다 (0.0이면 고정)",
                 default=1.00, min=0.0, max=3.0, step=5, precision=2,
             ),
             "hair_whip": bpy.props.FloatProperty(
                 name="끝단 채찍 휘어짐",
-                description="뿌리보다 끝단이 한 박자 늦게 더 크게 휘어지는 채찍 효과 강도입니다",
+                description="레거시 호환용 파라미터",
                 default=0.90, min=0.0, max=3.0, step=5, precision=2,
             ),
             "hair_wave": bpy.props.FloatProperty(
                 name="S자 웨이브 파동",
-                description="마디별 위상차를 주어 물결치듯 흐르는 S자 파동 강도입니다",
+                description="레거시 호환용 파라미터",
                 default=0.65, min=0.0, max=3.0, step=5, precision=2,
             ),
             "hair_tension": bpy.props.FloatProperty(
                 name="형태 복원 텐션",
-                description="기본 형태로 탄력 있게 되돌아오는 복원 속도입니다",
+                description="원래 머리카락 실루엣으로 되돌아오는 탄성 강도입니다 (높을수록 단단히 유지)",
                 default=1.15, min=0.2, max=4.0, step=5, precision=2,
             ),
             "hair_drag": bpy.props.FloatProperty(
                 name="공기 저항 (감쇠)",
-                description="바람이나 움직임 후 출렁임을 가라앉히는 감쇠 강도입니다",
+                description="출렁임이 가라앉는 속도와 하강 시 부유감입니다 (높을수록 차분하게 안정)",
                 default=0.62, min=0.1, max=2.5, step=5, precision=2,
             ),
             "hair_inertia": bpy.props.FloatProperty(
                 name="고개·이동 관성",
-                description="캐릭터가 움직이거나 고개를 돌릴 때 머리카락이 쏠리는 관성 강도입니다",
+                description="달리기·급정지·급턴 시 이동 관성과 바람에 밀리는 세기입니다",
                 default=1.05, min=0.0, max=3.0, step=5, precision=2,
             ),
             "hair_wind": bpy.props.FloatProperty(
                 name="바람 살랑임",
-                description="가만히 서 있을 때 미풍에 살랑이는 웨이브 강도입니다",
+                description="정지 시 미풍과 이동 시 잔펄럭임 세기입니다 (0.0이면 무풍 순수 관성·중력)",
                 default=0.35, min=0.0, max=2.5, step=5, precision=2,
             ),
             "hair_head_cancel": bpy.props.FloatProperty(
@@ -145,6 +143,7 @@ class HairStrandBonePlugin(BoneTypePlugin):
             "hair_drag": round(float(getattr(item, "hair_drag", 0.62)), 4),
             "hair_inertia": round(float(getattr(item, "hair_inertia", 1.05)), 4),
             "hair_wind": round(float(getattr(item, "hair_wind", 0.35)), 4),
+            "gravity_factor": round(float(getattr(item, "gravity_factor", 0.35)), 4),
         }
 
     @classmethod
@@ -159,6 +158,7 @@ class HairStrandBonePlugin(BoneTypePlugin):
         item.hair_drag = float(data.get("hair_drag", data.get("damping", 0.62)))
         item.hair_inertia = float(data.get("hair_inertia", data.get("inertia", 1.05)))
         item.hair_wind = float(data.get("hair_wind", data.get("idle_motion", 0.35)))
+        item.gravity_factor = float(data.get("gravity_factor", 0.35))
 
     @classmethod
     def extract_extra_params(cls, source) -> dict:
@@ -173,6 +173,7 @@ class HairStrandBonePlugin(BoneTypePlugin):
             "hair_drag": float(getattr(source, "hair_drag", getattr(source, "damping", 0.62))),
             "hair_inertia": float(getattr(source, "hair_inertia", getattr(source, "inertia", 1.05))),
             "hair_wind": float(getattr(source, "hair_wind", getattr(source, "idle_motion", 0.35))),
+            "gravity_factor": float(getattr(source, "gravity_factor", 0.35)),
         }
 
     @classmethod
@@ -239,7 +240,7 @@ class HairStrandBonePlugin(BoneTypePlugin):
             if hasattr(target, "hair_head_cancel"):
                 target.hair_head_cancel = 0.0
 
-        target.gravity_factor = 0.0
+        target.gravity_factor = 0.35
         target.strength = round(0.90 + 0.25 * t, 2)
         target.speed = round(1.15 - 0.20 * t, 2)
         target.damping = round(0.62 + 0.10 * t, 2)
@@ -393,6 +394,7 @@ class HairStrandBonePlugin(BoneTypePlugin):
         stiff_c = max(0.0, min(1.0, float(params.get("stiffness", 0.35))))
         whip_v = max(0.0, float(params.get("hair_whip", 0.90)))
         strength = max(0.0, float(params.get("hair_swing", params.get("strength", 0.90))))
+        grav_v = max(0.0, float(params.get("gravity_factor", 0.35)))
 
         seg_len_factor = max(1.0, float(c_segs) / 3.0) ** 0.30
         omg = (4.8 * sp / seg_len_factor) * (0.80 + 0.35 * stiff_c)
@@ -403,7 +405,7 @@ class HairStrandBonePlugin(BoneTypePlugin):
             "idle": idl,
             "speed": sp,
             "whip": whip_v,
-            "gravity": 0.0,
+            "gravity": grav_v,
             "head_cancel": 0.0,
             "strength": strength,
         }

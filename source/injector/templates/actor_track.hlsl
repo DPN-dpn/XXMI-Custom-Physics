@@ -58,13 +58,13 @@ void TrackObjectFrame(uint slot, float time)
     float4x4 previous = float4x4(PhysState[slot + 1], PhysState[slot + 2],
                                 PhysState[slot + 3], PhysState[slot + 4]);
     bool locked = last.w > 1.5 && dt >= 0 && dt < 0.15;
-    if (locked && !identityTail && (distance(world[3].xyz,previous[3].xyz) > 0.35 ||
-        dot(world[0].xyz,previous[0].xyz) < 0.8 || dot(world[1].xyz,previous[1].xyz) < 0.8))
+    float maxStep = max(0.35, 25.0 * max(dt, 0.016));
+    if (locked && !identityTail && distance(world[3].xyz, previous[3].xyz) > maxStep)
         return;
     if (last.w > 0.5 && abs(dt) <= 0.0005 && (!identityTail || locked))
         return;
     bool continuous = last.w > 0.5 && dt >= 0.002 && dt <= 0.15 &&
-        length(world[3].xyz - previous[3].xyz) < 0.25;
+        length(world[3].xyz - previous[3].xyz) < max(0.35, 25.0 * dt);
     [unroll]
     for (uint i = 0; i < 4; ++i) {
         PhysState[slot + 1 + i] = world[i];

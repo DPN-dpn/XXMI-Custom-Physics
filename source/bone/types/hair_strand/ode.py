@@ -182,74 +182,261 @@ def eval_hair_chain_vertex_disp(
 
 
 def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_turn=(0., 0., 0.), *, wide=False):
-    """Integrate one spring per authored node using the same coefficients as HLSL."""
+    """Root-centered XPBD hair chain solver matching HLSL SimulateStrandNodes."""
     import numpy as np
+    from ....core.root_rotation import quaternion_product, rotate_vectors
 
     def limit(vector, limit_length):
-        return vector * min(1.0, limit_length / max(float(np.linalg.norm(vector)), 1e-8))
+        norm = float(np.linalg.norm(vector))
+        return vector * min(1.0, limit_length / max(norm, 1e-8))
 
-    edges = np.diff(points, axis=0)
-    segment_lengths = np.linalg.norm(edges, axis=1)
-    axes = edges / segment_lengths[:, None]
-    lengths = np.cumsum(segment_lengths)
-    input_velocity = limit(np.asarray(world_velocity, dtype=np.float64), 8.0)
-    previous = state.get("filtered_chain_velocity", input_velocity)
-    filtered = previous + (input_velocity - previous) * (1.0 - math.exp(-14.0 * dt))
-    acceleration = limit((filtered - previous) / dt, 18.0)
-    state["filtered_chain_velocity"] = filtered
-    speed = np.linalg.norm(filtered)
-    movement = float(np.clip((speed - 0.15) / (3.5 - 0.15), 0.0, 1.0))
-    movement = movement * movement * (3.0 - 2.0 * movement)
-    up = np.array((0.0, 0.0, 1.0))
-    airflow = -filtered / (1.0 + speed / 3.5)
-    wind = (airflow * 0.72 + up * (1.6 * movement)) * config["inertia"]
-    if not wide:
-        air_time = time % 12.5
-        lateral = points[0, 0]
-        pressure = sum(
-            math.sin(air_time * (math.tau / 12.5) * (k * k + 4.0) + k * (1.7 + 4.0 * lateral)) / (k + 1.0)
-            for k in range(1, 4)
-        )
-        wind += (up * 3.3 + airflow * 0.43) * (pressure * movement * config["idle"])
-    fresh = "chain_angles" not in state
-    angles = state.setdefault("chain_angles", np.zeros_like(edges))
-    angular_velocities = state.setdefault("chain_angular_velocities", np.zeros_like(edges))
+    def from_to_quat(a, b):
+        d = float(np.dot(a, b))
+        if d < -0.9999:
+            ortho = np.array((1.0, 0.0, 0.0)) if abs(a[0]) < 0.9 else np.array((0.0, 1.0, 0.0))
+            axis = np.cross(a, ortho)
+            axis /= max(float(np.linalg.norm(axis)), 1e-8)
+            return np.array((axis[0], axis[1], axis[2], 0.0), dtype=np.float64)
+        q = np.r_[np.cross(a, b), 1.0 + d]
+        return q / max(float(np.linalg.norm(q)), 1e-8)
+
+    def clamp_cone(direction, ref_dir, max_angle):
+        cos_max = math.cos(max_angle)
+        c = float(np.dot(direction, ref_dir))
+        if c >= cos_max:
+            return direction
+        perp = direction - ref_dir * c
+        perp_len = float(np.linalg.norm(perp))
+        if perp_len < 1e-6:
+            return ref_dir
+        out = ref_dir * cos_max + (perp / perp_len) * math.sin(max_angle)
+        return out / max(float(np.linalg.norm(out)), 1e-8)
+
+    def log_angle(q):
+        if q[3] < 0.0:
+            q = -q
+        r = float(np.linalg.norm(q[:3]))
+        if r < 1e-6:
+            return q[:3] * 2.0
+        return q[:3] * (2.0 * math.atan2(r, float(q[3])) / r)
+
+    rest = np.asarray(points, dtype=np.float64)
+    edges = np.diff(rest, axis=0)
+    count = len(edges)
+    if count == 0:
+        return Vector((0.0, 0.0, 0.0))
+
+    seg_lens = np.maximum(np.linalg.norm(edges, axis=1), 1e-5)
+    rest_axes = edges / seg_lens[:, None]
+    arc_lens = np.cumsum(seg_lens)
+    total_len = float(arc_lens[-1])
+    world_up = np.array((0.0, 0.0, 1.0), dtype=np.float64)
+    world_rest_pos = np.zeros((count + 1, 3), dtype=np.float64)
+    for i in range(count):
+        world_rest_pos[i + 1] = world_rest_pos[i] + rest_axes[i] * seg_lens[i]
+
+    fresh = "xpbd_pos" not in state or len(state["xpbd_pos"]) != count + 1
+    if fresh:
+        P = world_rest_pos.copy()
+        V = np.zeros((count + 1, 3), dtype=np.float64)
+        state["xpbd_pos"] = P
+        state["xpbd_vel"] = V
+    else:
+        P = state["xpbd_pos"]
+        V = state["xpbd_vel"]
+
+    vel_in = limit(np.asarray(world_velocity, dtype=np.float64), 22.0)
+    prev_vel = vel_in if fresh else state.get("filtered_chain_velocity", vel_in)
+    filt_vel = prev_vel + (vel_in - prev_vel) * (1.0 - math.exp(-10.0 * dt))
+    accel_root = limit((filt_vel - prev_vel) / max(dt, 1e-4), 32.0)
+    state["filtered_chain_velocity"] = filt_vel
+
+    inertia_scale = float(np.clip(config.get("inertia", 1.0), 0.0, 2.5))
+    wind_scale = float(np.clip(config.get("idle", 0.35), 0.0, 2.5))
+    swing_gain = float(np.clip(config.get("strength", 1.0), 0.0, 2.5))
+    authored_omega = max(1.0, math.sqrt(float(config.get("stiff_k", 36.0))))
+    damp_param = float(np.clip(float(config.get("damp_c", 8.0)) / (2.0 * authored_omega), 0.12, 2.0))
+    gravity_accel = float(np.clip(config.get("gravity", 0.35), 0.0, 2.5)) * 5.5
+
+    omega_base = float(np.clip(authored_omega * 1.60, 4.5, 18.0))
+    damp_ratio = float(np.clip(damp_param * 0.95, 0.45, 1.35))
+    run_aero_base = 0.45
+    fall_drag_coeff = float(np.clip(damp_param * 0.90, 0.22, 1.8))
+    root_seed = float(np.dot(rest[0], np.array((7.3, 5.1, 3.7))))
+
+    raw_spin = np.zeros(3, dtype=np.float64)
     if not fresh:
-        turn = limit(np.asarray(head_turn, dtype=np.float64), 0.35) * min(1.0, config["inertia"])
-        depth = lengths / lengths[-1]
-        share = segment_lengths / lengths[-1]
-        bend_turn = turn - axes * (axes @ turn)[:, None]
-        angles -= bend_turn * (share * depth * 1.65)[:, None]
-    authored_omega = max(1.0, math.sqrt(config["stiff_k"]))
-    base = np.clip(authored_omega * 1.65, 7.0, 22.0)
-    damping = np.clip(config["damp_c"] / (2.0 * authored_omega), 0.52, 1.15)
-    inertia = config["inertia"]
-    sub_dt = dt * 0.25
-    for _ in range(4):
-        for index in range(len(lengths) - 1, -1, -1):
-            u = lengths[index] / lengths[-1]
-            share = segment_lengths[index] / lengths[-1]
-            omega = np.clip(base * (1.22 - 0.72 * u), 3.0, 22.0)
-            parent = angles[index - 1] if index else np.zeros(3)
-            axis = axes[index]
-            idle = np.array((math.sin(time * 3.2 - u * 2.5), -math.cos(time * 2.1 - u * 2.5), 0.0))
-            bend = np.cross(axis, wind + idle * (0.04 * config["idle"]))
-            midpoint = u - 0.5 * share
-            phase = time * 12.0 - midpoint * 4.8 + points[0, 0] * 2.0
-            pitch_axis = np.cross(axis, up)
-            pitch_axis /= max(np.linalg.norm(pitch_axis), 0.45)
-            wave = math.sin(phase) + 0.28 * math.sin(phase * 2.0 + 0.6)
-            wave_angle = min(0.40, 4.8 * share * movement * config["idle"] * (0.8 + 2.2 * midpoint)) if wide else 0.0
-            target = (bend * (0.40 * share) + pitch_axis * (wave * wave_angle)
-                      + (parent - axis * np.dot(parent, axis)) * 0.24)
-            torque = np.cross(axis, -acceleration) * inertia * share * 0.85
-            force = (target - angles[index]) * omega ** 2 - angular_velocities[index] * (2.0 * omega * damping) + torque
-            angular_velocities[index] = limit(angular_velocities[index] + force * sub_dt, 4.0)
-            predicted = angles[index] + angular_velocities[index] * sub_dt
-            max_angle = min(0.44, share * 1.8)
-            angles[index] = limit(predicted, max_angle)
-            magnitude = np.linalg.norm(predicted)
-            if magnitude > max_angle:
-                outward = predicted / magnitude
-                angular_velocities[index] -= outward * max(0.0, np.dot(outward, angular_velocities[index]))
+        turn = limit(np.asarray(head_turn, dtype=np.float64), 0.35) * min(1.0, inertia_scale)
+        raw_spin = limit(turn / max(dt, 1e-4), 16.0)
+        for i in range(count):
+            V[i + 1] -= np.cross(raw_spin, P[i + 1]) * 0.35
+
+    substeps = 6
+    h = dt / float(substeps)
+    inv_h = 1.0 / max(h, 1e-5)
+
+    for _ in range(substeps):
+        P_old = P.copy()
+
+        target_dirs = np.empty((count, 3), dtype=np.float64)
+        local_rests = np.empty((count, 3), dtype=np.float64)
+        prev_seg_dir = rest_axes[0]
+        for i in range(count):
+            if i == 0:
+                local_rests[i] = rest_axes[0]
+                target_dirs[i] = rest_axes[0]
+            else:
+                parent_delta = from_to_quat(rest_axes[i - 1], prev_seg_dir)
+                local_rest = rotate_vectors(rest_axes[i], parent_delta)
+                local_rests[i] = local_rest
+                blended = local_rest * 0.65 + rest_axes[i] * 0.35
+                target_dirs[i] = blended / max(float(np.linalg.norm(blended)), 1e-8)
+            seg_vec = P[i + 1] - P[i]
+            seg_l = float(np.linalg.norm(seg_vec))
+            prev_seg_dir = (seg_vec / seg_l) if seg_l > 1e-6 else target_dirs[i]
+
+        V_pred = V.copy()
+        for i in range(count):
+            u = float(arc_lens[i]) / max(total_len, 1e-5)
+            P_local = P[i] + target_dirs[i] * seg_lens[i]
+            global_blend = 0.36 + (0.05 - 0.36) * u
+            P_target = P_local * (1.0 - global_blend) + world_rest_pos[i + 1] * global_blend
+
+            omega = float(np.clip(omega_base * (1.20 - 0.60 * u), 2.4, 18.0))
+            k_spring = omega * omega
+            c_damp = 2.0 * omega * damp_ratio
+
+            to_target = P_target - P[i + 1]
+            r_old_h = P[i + 1] - world_up * float(np.dot(P[i + 1], world_up))
+            r_tgt_h = P_target - world_up * float(np.dot(P_target, world_up))
+            r_old_len = float(np.linalg.norm(r_old_h))
+            r_tgt_len = float(np.linalg.norm(r_tgt_h))
+            if r_old_len > 0.04 and r_tgt_len > 0.04:
+                horiz_align = float(np.dot(r_old_h / r_old_len, r_tgt_h / r_tgt_len))
+                if horiz_align < 0.15:
+                    turn_factor = float(np.clip((0.15 - horiz_align) / 1.15, 0.0, 1.0))
+                    out_h = r_old_h / r_old_len
+                    side_dir = np.cross(world_up, out_h)
+                    spin_sign = float(np.dot(raw_spin, world_up))
+                    if abs(spin_sign) > 0.25:
+                        side_dir *= 1.0 if spin_sign >= 0.0 else -1.0
+                    else:
+                        side_dir *= 1.0 if float(np.dot(side_dir, r_tgt_h)) >= 0.0 else -1.0
+                    to_target_h = to_target - world_up * float(np.dot(to_target, world_up))
+                    inward = max(0.0, -float(np.dot(to_target_h, out_h)))
+                    to_target = to_target + (out_h * 0.45 + side_dir * 0.70) * (inward * turn_factor)
+
+            f_stiff = to_target * k_spring - V[i + 1] * c_damp
+            a_mag = float(np.linalg.norm(accel_root))
+            am = float(np.clip((a_mag - 1.8) / (7.5 - 1.8), 0.0, 1.0))
+            a_mask = am * am * (3.0 - 2.0 * am)
+            f_inertia = -accel_root * (a_mask * inertia_scale * 0.65 * (0.30 + 0.70 * u))
+            f_gravity = -world_up * (gravity_accel * (0.35 + 0.65 * u))
+
+            f_centrifugal = np.zeros(3, dtype=np.float64)
+            spin_speed = float(np.linalg.norm(raw_spin))
+            sm = float(np.clip((spin_speed - 2.5) / (9.0 - 2.5), 0.0, 1.0))
+            spin_mask = sm * sm * (3.0 - 2.0 * sm)
+            if spin_mask > 0.001:
+                spin_axis = raw_spin / max(spin_speed, 1e-5)
+                r_perp = P[i + 1] - spin_axis * float(np.dot(P[i + 1], spin_axis))
+                r_len = float(np.linalg.norm(r_perp))
+                fb_perp = world_rest_pos[i + 1] - spin_axis * float(np.dot(world_rest_pos[i + 1], spin_axis))
+                fb_len = float(np.linalg.norm(fb_perp))
+                if r_len > 0.02:
+                    out_dir = r_perp / r_len
+                elif fb_len > 1e-4:
+                    out_dir = fb_perp / fb_len
+                else:
+                    out_dir = np.zeros(3, dtype=np.float64)
+                cent_mag = min(spin_speed * spin_speed * max(r_len, 0.16) * 0.75, 9.0) * spin_mask * inertia_scale * (0.25 + 0.75 * u)
+                f_centrifugal = out_dir * cent_mag
+
+            v_air = filt_vel * min(inertia_scale, 1.5) + V[i + 1] * 0.35
+            air_speed = float(np.linalg.norm(v_air))
+            drag_factor = (0.55 + 0.16 * air_speed) * (0.25 + 0.75 * u) * run_aero_base
+            f_aero = -v_air * drag_factor
+
+            v_fall = float(np.dot(V[i + 1], -world_up))
+            if v_fall > 0.0:
+                f_aero = f_aero + world_up * (v_fall * (2.5 + 1.8 * u) * fall_drag_coeff)
+
+            f_wind = np.zeros(3, dtype=np.float64)
+            if wind_scale > 0.001:
+                ph1 = time * 1.9 + root_seed - u * 2.2
+                ph2 = time * 3.1 + root_seed * 1.7 - u * 3.4
+                breeze = np.array((
+                    math.sin(ph1) * 0.65 + math.cos(ph2) * 0.35,
+                    math.cos(ph1 * 0.85) * 0.65 + math.sin(ph2 * 0.9) * 0.35,
+                    math.sin(ph1 * 0.7 + 1.1) * 0.15,
+                ), dtype=np.float64)
+                f_wind += breeze * (0.35 * wind_scale * (0.30 + 0.70 * u))
+                tm = float(np.clip((air_speed - 0.6) / (4.0 - 0.6), 0.0, 1.0))
+                turb_mask = tm * tm * (3.0 - 2.0 * tm)
+                if turb_mask > 0.001:
+                    t_turb = time * 7.0 + root_seed * 2.3 - u * 4.2
+                    turb_dir = np.array((
+                        math.sin(t_turb),
+                        math.sin(t_turb * 0.83 + 1.9),
+                        math.cos(t_turb * 1.27 + 0.7) * 0.45,
+                    ), dtype=np.float64)
+                    air_dir = v_air / max(air_speed, 1e-5)
+                    turb_dir -= air_dir * float(np.dot(turb_dir, air_dir))
+                    f_wind += turb_dir * (turb_mask * min(air_speed, 10.0) * 0.16 * wind_scale * (0.20 + 0.80 * u))
+
+            accel = f_stiff + f_inertia + f_gravity + f_centrifugal + f_aero + f_wind
+            V_pred[i + 1] = limit(V[i + 1] + accel * h, 10.0)
+            P[i + 1] += V_pred[i + 1] * h
+
+        for i in range(count):
+            u = float(arc_lens[i]) / max(total_len, 1e-5)
+            share = float(seg_lens[i]) / max(total_len, 1e-5)
+            diff = P[i + 1] - P[i]
+            d = float(np.linalg.norm(diff))
+            direction = (diff / d) if d > 1e-6 else target_dirs[i]
+            cone_ref = rest_axes[0] if i == 0 else local_rests[i]
+            if i == 0:
+                max_cone = float(np.clip(0.72 * swing_gain, 0.0, 1.05))
+            else:
+                max_cone = float(np.clip(share * (1.70 + 0.50 * u) * swing_gain, 0.0, 0.48))
+            clamped_dir = clamp_cone(direction, cone_ref, max_cone)
+            hit_cone = float(np.dot(direction, clamped_dir)) < 0.9999
+            direction = clamped_dir
+            P[i + 1] = P[i] + direction * seg_lens[i]
+            v_tan = V_pred[i + 1] - direction * float(np.dot(V_pred[i + 1], direction))
+            if hit_cone:
+                out_wall = direction - cone_ref * float(np.dot(direction, cone_ref))
+                ow_len = float(np.linalg.norm(out_wall))
+                if ow_len > 1e-5:
+                    out_wall /= ow_len
+                    v_tan -= out_wall * max(0.0, float(np.dot(v_tan, out_wall)))
+            V[i + 1] = limit(v_tan, 8.0)
+
+    # Build posed points & twist-free local quaternions for preview skinning.
+    posed = np.empty_like(rest)
+    posed[0] = rest[0]
+    rotations = np.empty((count, 4), dtype=np.float64)
+    angles = np.empty((count, 3), dtype=np.float64)
+    parent_q = np.array((0.0, 0.0, 0.0, 1.0), dtype=np.float64)
+    gain_out = max(swing_gain, 1e-4)
+
+    for s in range(count):
+        seg_vec = P[s + 1] - P[s]
+        seg_l = float(np.linalg.norm(seg_vec))
+        direction = (seg_vec / seg_l) if seg_l > 1e-6 else rest_axes[s]
+        expected = rotate_vectors(rest_axes[s], parent_q)
+        delta_q = from_to_quat(expected, direction)
+        next_q = quaternion_product(delta_q, parent_q)
+        next_q /= max(float(np.linalg.norm(next_q)), 1e-8)
+
+        parent_inv = np.array((-parent_q[0], -parent_q[1], -parent_q[2], parent_q[3]), dtype=np.float64)
+        rel_q = quaternion_product(parent_inv, next_q)
+        angles[s] = log_angle(rel_q) / gain_out
+        rotations[s] = next_q
+        posed[s + 1] = posed[s] + rotate_vectors(edges[s], next_q)
+        parent_q = next_q
+
+    state["chain_posed"] = posed
+    state["chain_rotations"] = rotations
+    state["chain_angles"] = angles
     return Vector((0.0, 0.0, 0.0))
