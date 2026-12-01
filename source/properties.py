@@ -302,6 +302,21 @@ class XXMI_PG_rigid_item(bpy.types.PropertyGroup):
         precision=2,
         description="부착된 메쉬 표면 대비 강체의 흔들림 간접 영향력 배율입니다 (기본값: 1.0)"
     )
+    follow_mode: bpy.props.EnumProperty(
+        name="추종 방식",
+        items=(
+            ('AUTO', "자동 (같은 오브젝트 우선)", "강체가 속한 오브젝트의 물리 본을 우선으로 가장 가까운 표면을 자동 추종합니다"),
+            ('CUSTOM', "지정 본 슬롯만", "아래에서 체크한 물리 본 슬롯들의 영향만 받아 움직입니다"),
+        ),
+        default='AUTO',
+        description="이 강체 슬롯이 어떤 물리 본의 영향을 받을지 결정합니다"
+    )
+    target_bones_json: bpy.props.StringProperty(
+        name="추종 본 슬롯 목록",
+        default="[]",
+        options={'HIDDEN'},
+        description="이 강체 슬롯이 추종할 본 슬롯 이름 목록(JSON)"
+    )
 
 
 class XXMI_PG_custom_physics_props(bpy.types.PropertyGroup):

@@ -107,11 +107,16 @@ def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
             if hasattr(props, "rigid_items"):
                 props.rigid_items.clear()
                 if rigid_items_data:
-                    from ..rigid.data import set_rigid_data
+                    from ..rigid.data import set_rigid_data, set_rigid_target_bones
                     for rd in rigid_items_data:
                         rit = props.rigid_items.add()
                         rit.name = str(rd.get("name", "강체 부품"))
                         rit.weight_scale = float(rd.get("weight_scale", 1.0))
+                        fmode = str(rd.get("follow_mode", "AUTO"))
+                        if fmode in ("AUTO", "CUSTOM"):
+                            rit.follow_mode = fmode
+                        if isinstance(rd.get("target_bones"), list):
+                            set_rigid_target_bones(rit, rd["target_bones"])
                         rit.vert_count = int(rd.get("vert_count", 0))
                         if "data" in rd and isinstance(rd["data"], dict) and rd["data"]:
                             set_rigid_data(rit, rd["data"])

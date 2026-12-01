@@ -54,6 +54,33 @@ class XXMI_PHYS_PT_rigid(bpy.types.Panel):
 
             box_item.prop(item, "name", text="부품 이름")
             box_item.prop(item, "weight_scale", text="간접 영향력 배율")
+            box_item.prop(item, "follow_mode", text="추종 방식")
+
+            if getattr(item, "follow_mode", "AUTO") == 'CUSTOM':
+                from .data import get_rigid_target_bones
+                from ..core import get_bone_plugin
+
+                selected_bones = set(get_rigid_target_bones(item))
+                sub_box = box_item.box()
+                sub_box.use_property_split = False
+                sub_box.label(text="영향 받을 본 슬롯 선택:", icon='BONE_DATA')
+                if not props.bone_items:
+                    sub_box.label(text="등록된 물리 본 슬롯이 없습니다.", icon='INFO')
+                else:
+                    col_list = sub_box.column(align=True)
+                    for b_it in props.bone_items:
+                        is_sel = b_it.name in selected_bones
+                        plugin = get_bone_plugin(b_it.bone_type)
+                        tag = plugin.format_list_tag(b_it)
+                        op = col_list.operator(
+                            "object.xxmi_rigid_toggle_target_bone",
+                            text=f"{b_it.name}  [{tag}]",
+                            icon='CHECKBOX_HLT' if is_sel else 'CHECKBOX_DEHLT',
+                            depress=is_sel,
+                        )
+                        op.bone_name = b_it.name
+                    if not selected_bones:
+                        sub_box.label(text="선택된 본이 없으면 고정(영향 없음)됩니다.", icon='INFO')
 
             row_acts = box_item.row(align=True)
             row_acts.operator("object.xxmi_rigid_item_assign", text="선택 정점 재할당", icon='FILE_REFRESH')

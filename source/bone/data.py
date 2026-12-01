@@ -88,6 +88,15 @@ def handle_bone_item_rename(item, context=None):
 
     item.prev_name = new_name
 
+    # 강체 슬롯의 지정 본 목록에도 이름 변경을 반영합니다.
+    scene_props = getattr(context.scene, "xxmi_custom_physics_props", None) if (context and getattr(context, "scene", None)) else None
+    if scene_props is not None and hasattr(scene_props, "rigid_items"):
+        from ..rigid.data import get_rigid_target_bones, set_rigid_target_bones
+        for rit in scene_props.rigid_items:
+            t_bones = get_rigid_target_bones(rit)
+            if prev_name in t_bones:
+                set_rigid_target_bones(rit, [new_name if n == prev_name else n for n in t_bones])
+
 
 def get_bone_data(item):
     """BoneItem의 JSON 문자열 데이터를 딕셔너리로 파싱합니다."""

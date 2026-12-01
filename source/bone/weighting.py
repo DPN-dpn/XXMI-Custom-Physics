@@ -509,6 +509,10 @@ def rebake_mesh_weights_from_rig(context, rig, props=None):
         vg_name_a = f"XXMI_{bn_a}"
         vg_name_b = f"XXMI_{bn_b}"
         lock_reg = pa["lock_registered_verts"] and pb["lock_registered_verts"]
+        pair_has_any_reg = (
+            any(slot_verts_by_bone.get(bn_a, {}).values())
+            or any(slot_verts_by_bone.get(bn_b, {}).values())
+        )
 
         pair_cand = []
         for obj, odata in obj_data.items():
@@ -540,7 +544,7 @@ def rebake_mesh_weights_from_rig(context, rig, props=None):
             odata["bone_allowed_masks"][bn_a] = pair_union_mask
             odata["bone_allowed_masks"][bn_b] = pair_union_mask
 
-            if has_pair_union and lock_reg:
+            if pair_has_any_reg and lock_reg:
                 cand_mask = pair_union_mask
             else:
                 dist_a = np.linalg.norm(world - ca, axis=1)
@@ -630,6 +634,7 @@ def rebake_mesh_weights_from_rig(context, rig, props=None):
 
         vg_target_name = f"XXMI_{bname}"
         b_item_verts = slot_verts_by_bone.get(bname, {})
+        bone_has_any_reg = any(b_item_verts.values())
 
         side_cand = []
         for obj, odata in obj_data.items():
@@ -647,7 +652,7 @@ def rebake_mesh_weights_from_rig(context, rig, props=None):
             odata["bone_allowed_masks"][bname] = single_mask
 
             slot_obj_verts = set(b_item_verts.get(obj.name, []))
-            if slot_obj_verts and side_lock_registered:
+            if bone_has_any_reg and side_lock_registered:
                 cand_mask = single_mask
             elif plugin.is_chain:
                 c_pts = np.array(bentry.get("chain_pts") or [head.tolist(), tail.tolist()], dtype=np.float64)
@@ -729,10 +734,8 @@ def rebake_mesh_weights_from_rig(context, rig, props=None):
             target_objs, bone_info, falloff_p, peak_w, exclude_verts_by_obj=slot_exclude
         )
 
-    soft_kd = None
-    soft_weight_vecs = []
+    soft_entries_by_obj = {}
     if slot_exclude:
-        soft_pts = []
         for obj, odata in obj_data.items():
             world = odata["world"]
             rigid_mask = odata["rigid_mask"]
@@ -748,15 +751,13 @@ def rebake_mesh_weights_from_rig(context, rig, props=None):
             w_cols = {bn: cur_arrs.get(bn, np.zeros(n_v, dtype=np.float32)) for bn in active_bones}
             w_sum_arr = sum(w_cols.values())
             soft_vis = np.nonzero((w_sum_arr > 0.001) & ~rigid_mask)[0]
-            for vi in soft_vis.tolist():
-                soft_pts.append(Vector(world[vi]))
-                soft_weight_vecs.append({bn: float(w_cols[bn][vi]) for bn in active_bones})
+            if len(soft_vis) > 0:
+                entries = []
+                for vi in soft_vis.tolist():
+                    entries.append((Vector(world[vi]), {bn: float(w_cols[bn][vi]) for bn in active_bones}))
+                soft_entries_by_obj[obj.name] = entries
 
-        if soft_pts:
-            soft_kd = KDTree(len(soft_pts))
-            for k, p in enumerate(soft_pts):
-                soft_kd.insert(p, k)
-            soft_kd.balance()
+    from ..rigid.data import resolve_rigid_allowed_physical_bones
 
     applied_slots = 0
     for item in props.rigid_items:
@@ -781,30 +782,55 @@ def rebake_mesh_weights_from_rig(context, rig, props=None):
             continue
 
         slot_unified_weights = {bn: 0.0 for bn in active_bones}
+        allowed_bones = resolve_rigid_allowed_physical_bones(props, item, active_bones)
 
-        if soft_kd is not None:
-            dists_and_vecs = []
-            for pt in all_pts_slot:
-                res = soft_kd.find(pt)
-                if res is not None and res[0] is not None:
-                    dists_and_vecs.append((res[2], soft_weight_vecs[res[1]]))
+        if allowed_bones and soft_entries_by_obj:
+            slot_obj_names = {robj.name for robj, _, _ in slot_objs_data}
 
-            if dists_and_vecs:
-                min_d = min(d for d, _ in dists_and_vecs)
-                if min_d < 0.08:
-                    contact_pts = [(d, wvec) for d, wvec in dists_and_vecs if d <= min_d + 0.015]
-                    inv_d_sum = sum(1.0 / max(d, 0.002) for d, _ in contact_pts)
-                    dist_factor = max(0.0, 1.0 - max(0.0, min_d - 0.04) / 0.04)
-                    for bn in active_bones:
-                        base_w = sum(wvec[bn] * (1.0 / max(d, 0.002)) for d, wvec in contact_pts) / max(1e-6, inv_d_sum)
-                        slot_unified_weights[bn] = base_w * dist_factor * w_scale
+            def _filter_entries(obj_names):
+                pts_out = []
+                vecs_out = []
+                for onm in obj_names:
+                    for pt_v, wvec in soft_entries_by_obj.get(onm, ()):
+                        if sum(wvec[bn] for bn in allowed_bones) > 0.001:
+                            pts_out.append(pt_v)
+                            vecs_out.append(wvec)
+                return pts_out, vecs_out
 
-                    sum_slot_w = sum(slot_unified_weights.values())
-                    max_allowed_slot = target_peak_cap * w_scale
-                    if sum_slot_w > max_allowed_slot and sum_slot_w > 1e-6:
-                        sc = max_allowed_slot / sum_slot_w
-                        for bn in active_bones:
-                            slot_unified_weights[bn] *= sc
+            # 같은 오브젝트의 소프트 정점을 1순위로 탐색하고, 없을 때만 다른 오브젝트를 탐색합니다.
+            cand_pts, cand_vecs = _filter_entries(slot_obj_names)
+            if not cand_pts:
+                other_objs = [onm for onm in soft_entries_by_obj.keys() if onm not in slot_obj_names]
+                cand_pts, cand_vecs = _filter_entries(other_objs)
+
+            if cand_pts:
+                slot_kd = KDTree(len(cand_pts))
+                for k, p in enumerate(cand_pts):
+                    slot_kd.insert(p, k)
+                slot_kd.balance()
+
+                dists_and_vecs = []
+                for pt in all_pts_slot:
+                    res = slot_kd.find(pt)
+                    if res is not None and res[0] is not None:
+                        dists_and_vecs.append((res[2], cand_vecs[res[1]]))
+
+                if dists_and_vecs:
+                    min_d = min(d for d, _ in dists_and_vecs)
+                    if min_d < 0.08:
+                        contact_pts = [(d, wvec) for d, wvec in dists_and_vecs if d <= min_d + 0.015]
+                        inv_d_sum = sum(1.0 / max(d, 0.002) for d, _ in contact_pts)
+                        dist_factor = max(0.0, 1.0 - max(0.0, min_d - 0.04) / 0.04)
+                        for bn in allowed_bones:
+                            base_w = sum(wvec[bn] * (1.0 / max(d, 0.002)) for d, wvec in contact_pts) / max(1e-6, inv_d_sum)
+                            slot_unified_weights[bn] = base_w * dist_factor * w_scale
+
+                        sum_slot_w = sum(slot_unified_weights.values())
+                        max_allowed_slot = target_peak_cap * w_scale
+                        if sum_slot_w > max_allowed_slot and sum_slot_w > 1e-6:
+                            sc = max_allowed_slot / sum_slot_w
+                            for bn in allowed_bones:
+                                slot_unified_weights[bn] *= sc
 
         for robj, vis, _ in slot_objs_data:
             vg_rigid = robj.vertex_groups.get(VG_RIGID) or robj.vertex_groups.new(name=VG_RIGID)

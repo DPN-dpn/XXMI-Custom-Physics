@@ -7,7 +7,7 @@ from ..utils import (
     get_target_mesh_objects,
     ROLE_RIGID_VG,
 )
-from .data import get_rigid_data, set_rigid_data
+from .data import get_rigid_data, set_rigid_data, get_rigid_target_bones, set_rigid_target_bones
 
 VG_RIGID = ROLE_RIGID_VG
 
@@ -315,12 +315,42 @@ class XXMI_OT_rigid_item_select_verts(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class XXMI_OT_rigid_toggle_target_bone(bpy.types.Operator):
+    bl_idname = "object.xxmi_rigid_toggle_target_bone"
+    bl_label = "강체 추종 본 슬롯 토글"
+    bl_description = "이 강체 슬롯이 해당 물리 본 슬롯의 영향을 받도록 켜거나 끕니다"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    bone_name: bpy.props.StringProperty(name="본 슬롯 이름", default="")
+
+    @classmethod
+    def poll(cls, context):
+        props = getattr(context.scene, "xxmi_custom_physics_props", None)
+        return props is not None and 0 <= props.rigid_item_index < len(props.rigid_items)
+
+    def execute(self, context):
+        props = context.scene.xxmi_custom_physics_props
+        item = props.rigid_items[props.rigid_item_index]
+        target = self.bone_name.strip()
+        if not target:
+            return {'CANCELLED'}
+        current = get_rigid_target_bones(item)
+        if target in current:
+            current = [n for n in current if n != target]
+        else:
+            current.append(target)
+        set_rigid_target_bones(item, current)
+        item.follow_mode = 'CUSTOM'
+        return {'FINISHED'}
+
+
 classes = (
     XXMI_OT_rigid_item_add,
     XXMI_OT_rigid_item_remove,
     XXMI_OT_rigid_item_assign,
     XXMI_OT_rigid_item_remove_verts,
     XXMI_OT_rigid_item_select_verts,
+    XXMI_OT_rigid_toggle_target_bone,
 )
 
 

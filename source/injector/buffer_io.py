@@ -230,11 +230,13 @@ def build_physics_config(props):
 
     rigid_items_list = []
     if hasattr(props, "rigid_items"):
-        from ..rigid.data import get_rigid_data
+        from ..rigid.data import get_rigid_data, get_rigid_target_bones
         for rit in props.rigid_items:
             rigid_items_list.append({
                 "name": rit.name,
                 "weight_scale": round(float(rit.weight_scale), 4),
+                "follow_mode": str(getattr(rit, "follow_mode", "AUTO")),
+                "target_bones": get_rigid_target_bones(rit),
                 "vert_count": int(rit.vert_count),
                 "data": get_rigid_data(rit),
             })
