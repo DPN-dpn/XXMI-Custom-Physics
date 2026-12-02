@@ -253,8 +253,7 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
     if (rows >= extra + 25) {
 #ifdef XXMI_SRMI_DRAW_FRAME
         objectSlot++;
-        float age = PhysState[headSlot].w - PhysState[objectSlot].w;
-        bool sampleValid = PhysState[objectSlot].w > 0.0 && age >= 0.0 && age <= 0.075
+        bool sampleValid = PhysState[objectSlot].w > 0.0
                         && PhysState[headSlot + 1].w > 0.5 && PhysState[restSlot].w == 2.0;
         if (!sampleValid)
             return;
@@ -373,14 +372,21 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
     float3 rootRestPos = ChainFrames[base].xyz;
 
     bool hasLiveCol = false;
+    bool hasRootWorld = false;
     uint liveColBase = 50 * NUM_BONES + 27;
     float3 rootLivePos = float3(0.0, 0.0, 0.0);
+    float3 rootWorldPos = float3(0.0, 0.0, 0.0);
 #ifdef XXMI_WORLD_CHAIN_FOLLOW
     if (useWorld && stateRows >= liveColBase + 14 && PhysState[liveColBase + 1].w > 0.5) {
         float3 hLive = PhysState[liveColBase + 0].xyz;
         float3 hRest = PhysState[liveColBase + 1].xyz;
         rootLivePos = hLive + mul(mul(rootRestPos - hRest, transpose(restBasis)), liveHead);
         hasLiveCol = true;
+        float4 hairOriginW = PhysState[objectSlot + 3];
+        if (hairOriginW.w > 0.5 && all(isfinite(hairOriginW.xyz))) {
+            rootWorldPos = mul(rootLivePos, worldMat) + hairOriginW.xyz;
+            hasRootWorld = true;
+        }
     }
 #endif
 
@@ -392,8 +398,13 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
         if (hasLiveCol) {
             float4 liveCol = PhysState[liveColBase + 2 + ci0];
             if (liveCol.w > 0.0) {
+                // Same-buffer (Hair-local skinned space) collider
                 colWorld = mul(liveCol.xyz - rootLivePos, worldMat);
                 colRad = liveCol.w;
+            } else if (liveCol.w < 0.0 && hasRootWorld) {
+                // Split-buffer (Body/Head World-space) collider: exact world-space difference!
+                colWorld = liveCol.xyz - rootWorldPos;
+                colRad = -liveCol.w;
             }
         }
 #endif
@@ -547,7 +558,7 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
             dir = clampedDir;
 
             float3 pFinal = P[j] + dir * segLen;
-            // Re-enforce body collision while preserving exact segment length.
+            // Re-enforce body collision on both endpoint and segment midpoint while preserving exact segment length.
             for (uint ci2 = 0; ci2 < colliderCount; ++ci2) {
                 float4 sph = colliders[ci2];
                 float3 toP = pFinal - sph.xyz;
@@ -562,6 +573,20 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
                         pFinal = P[j] + dir * segLen;
                     }
                     vPred -= n * min(0.0, dot(vPred, n));
+                }
+                float3 pMid = 0.5 * (P[j] + pFinal);
+                float3 toM = pMid - sph.xyz;
+                float distM = length(toM);
+                if (distM < sph.w && distM > 1e-6) {
+                    float3 nm = toM / distM;
+                    pFinal += nm * (2.0 * (sph.w - distM));
+                    float3 pushedM = pFinal - P[j];
+                    float pmLen = length(pushedM);
+                    if (pmLen > 1e-6) {
+                        dir = pushedM / pmLen;
+                        pFinal = P[j] + dir * segLen;
+                    }
+                    vPred -= nm * min(0.0, dot(vPred, nm));
                 }
             }
             P[j + 1] = pFinal;

@@ -13,12 +13,12 @@ StructuredBuffer<uint> Anchors : register(t56);
 Texture1D<float4> IniParams : register(t120);
 RWStructuredBuffer<float4> PhysState : register(u6);
 
-#ifdef XXMI_TRACK_OBJECT_FRAME
 cbuffer ObjectFrame : register(b13) {
     float4 ObjectToWorld[4];
     float4 WorldToObject[4];
 };
 
+#ifdef XXMI_TRACK_OBJECT_FRAME
 void TrackObjectFrame(uint slot, float time)
 {
     uint size, stride;
@@ -120,10 +120,6 @@ void TrackHead(uint slot, uint restSlot, float time, uint anchorCount, uint vert
         return;
     // A rejected draw cannot provide a new attachment pose. Keep the last valid
     // basis so skinning stays continuous, and do not repeat its turn impulse.
-#ifndef XXMI_TRACK_OBJECT_FRAME
-    PhysState[slot + 1] = 0;
-    PhysState[restSlot] = 0;
-#endif
     PhysState[slot + 2] = float4(0, 0, 0, time);
 
     RestMesh.GetDimensions(restCount, stride);
@@ -136,10 +132,12 @@ void TrackHead(uint slot, uint restSlot, float time, uint anchorCount, uint vert
     float3 restSide = RestMesh[ids.z].position - RestMesh[ids.x].position;
     float3 normal = cross(edge, side);
     float3 restNormal = cross(restEdge, restSide);
+    float edgeRatio = length(edge) / max(length(restEdge), 1e-5);
+    float sideRatio = length(side) / max(length(restSide), 1e-5);
     if (!all(isfinite(edge + side)) || dot(restNormal, restNormal) < 1e-10 ||
         dot(normal, normal) < 1e-10 ||
-        abs(length(edge) / max(length(restEdge), 1e-5) - 1) > 0.15 ||
-        abs(length(side) / max(length(restSide), 1e-5) - 1) > 0.15)
+        edgeRatio < 0.25 || edgeRatio > 4.0 ||
+        sideRatio < 0.25 || sideRatio > 4.0)
         return;
 
     float3 x = normalize(edge);
@@ -167,12 +165,32 @@ void TrackHead(uint slot, uint restSlot, float time, uint anchorCount, uint vert
     PhysState[slot + 2] = float4(restTurn, time);
 }
 
-void TrackLiveColliders(uint colBase, uint startIdx, uint count, uint anchorCount, uint vertexCount)
+bool IsValidObjectToWorld()
+{
+    if (!all(isfinite(ObjectToWorld[0] + ObjectToWorld[1] + ObjectToWorld[2] + ObjectToWorld[3])))
+        return false;
+    if (abs(ObjectToWorld[3].w - 1.0) > 0.001)
+        return false;
+    if (abs(ObjectToWorld[0].w) > 0.001 || abs(ObjectToWorld[1].w) > 0.001 || abs(ObjectToWorld[2].w) > 0.001)
+        return false;
+    float3 rx = ObjectToWorld[0].xyz, ry = ObjectToWorld[1].xyz, rz = ObjectToWorld[2].xyz;
+    float lx = length(rx), ly = length(ry), lz = length(rz);
+    if (lx < 0.5 || lx > 2.0 || ly < 0.5 || ly > 2.0 || lz < 0.5 || lz > 2.0)
+        return false;
+    float3 x = rx / lx, y = ry / ly, z = rz / lz;
+    return dot(x, cross(y, z)) > 0.90 && abs(dot(x, y)) < 0.08;
+}
+
+void TrackLiveColliders(uint colBase, uint startIdx, uint count, uint anchorCount, uint vertexCount, bool toWorld)
 {
     uint rows, stride;
     PhysState.GetDimensions(rows, stride);
     if (rows < colBase + 12 || vertexCount == 0)
         return;
+    if (toWorld && !IsValidObjectToWorld())
+        return;
+    float3x3 objRot = float3x3(ObjectToWorld[0].xyz, ObjectToWorld[1].xyz, ObjectToWorld[2].xyz);
+    float3 objPos = ObjectToWorld[3].xyz;
     uint n = min(12u, count);
     for (uint k = 0; k < n; ++k) {
         uint off = startIdx + k * 4;
@@ -188,7 +206,15 @@ void TrackLiveColliders(uint colBase, uint startIdx, uint count, uint anchorCoun
         float3 pB = LiveMesh[vB].position;
         if (!all(isfinite(pA + pB)) || length(pA - pB) > 1.5)
             continue;
-        PhysState[colBase + slot] = float4(0.5 * (pA + pB), radius);
+        float3 pMid = 0.5 * (pA + pB);
+        if (toWorld) {
+            float3 pWorld = mul(pMid, objRot) + objPos;
+            // Negative w signals a World-Space collider (from a separate Body/Head mesh with its own pivot).
+            PhysState[colBase + slot] = float4(pWorld, -radius);
+        } else {
+            // Positive w signals a Hair-local skinned-space collider (same vb0 as master Hair mesh).
+            PhysState[colBase + slot] = float4(pMid, radius);
+        }
     }
 }
 
@@ -200,7 +226,7 @@ void main()
     LiveMesh.GetDimensions(vertexCount, vertexStride);
     // Standalone collider-only mode for separate Body/Head draw sections in split-buffer mods.
     if (anchorCount >= 2 && Anchors[0] == 0x434F4C32u) {
-        TrackLiveColliders(Config[0] * 50 + 27 + 2, 2, Anchors[1], anchorCount, vertexCount);
+        TrackLiveColliders(Config[0] * 50 + 27 + 2, 2, Anchors[1], anchorCount, vertexCount, true);
         return;
     }
 
@@ -220,7 +246,7 @@ void main()
 #endif
     TrackHead(Config[0] * (8 + 17) + 24, Config[0] * 8 + 21, time, anchorCount, vertexCount);
     if (anchorCount >= 8 && Anchors[6] == 0x434F4C31u) {
-        TrackLiveColliders(Config[0] * 50 + 27 + 2, 8, Anchors[7], anchorCount, vertexCount);
+        TrackLiveColliders(Config[0] * 50 + 27 + 2, 8, Anchors[7], anchorCount, vertexCount, false);
     }
     if (last.w > 0.5 && abs(dt) <= 0.0005)
         return;

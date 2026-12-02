@@ -250,6 +250,7 @@ def build_physics_config(props):
         "inertia": round(float(props.inertia), 4),
         "idle_motion": round(float(props.idle_motion), 4),
         "falloff_power": round(float(props.falloff_power), 4),
+        "enable_hair_body_collision": bool(getattr(props, "enable_hair_body_collision", True)),
         "debug_mode": bool(props.debug_mode),
         "debug_toggle_key": str(props.debug_toggle_key),
         "bones": bones_dict,

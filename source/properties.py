@@ -529,6 +529,12 @@ class XXMI_PG_custom_physics_props(bpy.types.PropertyGroup):
         default=True
     )
 
+    enable_hair_body_collision: bpy.props.BoolProperty(
+        name="헤어-바디 충돌 판정",
+        description="머리카락이 몸통·머리·어깨를 뚫지 않도록 충돌 구체를 생성해 프리뷰와 인게임 물리에 적용합니다",
+        default=True
+    )
+
     debug_mode: bpy.props.BoolProperty(
         name="인게임 ON/OFF 토글 사용",
         description="게임 실행 중 단축키를 눌러 물리 적용 전/후를 실시간으로 비교할 수 있습니다",

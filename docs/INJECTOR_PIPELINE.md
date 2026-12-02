@@ -9,16 +9,17 @@
 | `CustomPhysicsMap_<idx>.buf` | 정점별 float32 웨이트 열 (N)개와 마지막 강체 플래그 |
 | `CustomPhysicsConfig_<idx>.buf` | 정점 수와 본 수, 프리셋별 변형 설정. SRMI는 모션 설정도 포함 |
 | `CustomPhysicsMotionConfig_<idx>.buf` | ZZMI의 모션 파라미터와 본별 앵커 |
-| `CustomPhysicsState_<idx>.buf` | 초기화된 상태 버퍼. 본당 float4 8개, 추적용 추가 영역, 갈래형 사용 시 마디별 변위와 속도 저장 공간 |
-| `CustomPhysicsTrack_<idx>.buf` | 추적에 쓸 웨이트 없는 정점의 인덱스 3개 |
+| `CustomPhysicsState_<idx>.buf` | 초기화된 상태 버퍼. 본당 float4 8개, 추적용 추가 영역, 갈래형·와이드 사용 시 마디별 월드 상태·실시간 충돌체 저장 공간 |
+| `CustomPhysicsTrack_<idx>.buf` | 추적에 쓸 웨이트 없는 정점 인덱스(액터·두부 삼각형)와 동일 버퍼 실시간 충돌체 버텍스 쌍 |
+| `CustomPhysicsColTrack_<idx>.buf` | 분리 버퍼(`Body` 등)의 실시간 바디 충돌체 버텍스 쌍(충돌 판정 ON 시 생성) |
 | `CustomPhysicsMorphFrames_<idx>.buf` | 모핑 본의 뿌리, 길이와 회전 방향 |
-| `CustomPhysicsChainFrames_<idx>.buf` | 본별 헤어 마디 좌표와 드라이브 설정. 본당 float4 슬롯 9개 |
+| `CustomPhysicsChainFrames_<idx>.buf` | 본별 헤어 마디 좌표·드라이브 설정(본당 float4 9개) 및 자동 추출 충돌 구체(최대 12개) |
 | `CustomPhysicsNativeSkin_<idx>_<n>.buf` | 헤어 슬롯에서 바닐라 웨이트 영향을 끈 경우에 생성되는 32바이트 Blend 대체 버퍼 |
-| `XXMI_Physics_Config.json` | 리그 좌표, 슬롯, 등록 정점, 강체와 편집용 파라미터 |
+| `XXMI_Physics_Config.json` | 리그 좌표, 슬롯, 등록 정점, 강체(추종 본 지정 포함)와 편집용 파라미터 |
 
-캐릭터 INI에서 상태와 설정을 바인딩한 뒤 `XXMIPhysicsZZMIV1` 또는 `XXMIPhysicsSRMIV1` 네임스페이스의 셰이더를 호출합니다. 변형 패스는 `t57`로 모핑 프레임, `t58`로 헤어 체인을 읽습니다. 새 주입에는 라이브러리 셰이더가 복제되지 않습니다. [설정 레이아웃과 바인딩](../source/injector/shared_runtime.py) · [ZZMI](../source/injector/zzmi.py) · [SRMI](../source/injector/srmi.py)
+캐릭터 INI에서 상태와 설정을 바인딩한 뒤 `CustomPhysicsLib\ZZMI` 또는 `CustomPhysicsLib\SRMI` 네임스페이스의 셰이더를 호출합니다. 변형 패스는 `t57`로 모핑 프레임, `t58`로 헤어 체인을 읽습니다. 새 주입에는 라이브러리 셰이더가 복제되지 않습니다. [설정 레이아웃과 바인딩](../source/injector/shared_runtime.py) · [ZZMI](../source/injector/zzmi.py) · [SRMI](../source/injector/srmi.py)
 
-SRMI 헤어 체인 주입은 해당 메쉬의 드로우에서 `Travel`을 호출해 캐릭터 이동 속도와 메쉬 회전을 상태 버퍼에 기록합니다. 이후 스키닝 경로의 `Track`, `Motion`, `Deform`이 앵커와 마디 상태를 갱신하고 정점 출력을 만듭니다. 마디별 월드 회전이 들어가는 상태 버퍼는 새 애드온으로 재주입할 때 생성됩니다.
+여러 물리 버퍼가 함께 있는 모드(예: 바디 모핑 + 헤어 체인)는 헤어 체인이 포함된 버퍼를 `master_idx`로 우선 선택해 실제 머리·두피 정점으로 두부 추적을 수행합니다. SRMI는 `master_idx`의 드로우에서 `Travel`을 호출해 캐릭터 이동 속도와 메쉬 월드 변환(`ObjectToWorld`)을 상태 버퍼에 기록하고, `master_idx`에서만 `Track`·`Motion`을 실행합니다(비-마스터 물리 버퍼는 `Deform`만 실행). **헤어-바디 충돌 판정** 옵션이 켜져 있으면 분리 버퍼(`Body` 등) 드로우에 `CommandListPhysicsBodyCol_*`가 추가되어 `vs-cb1` 기준 월드 좌표 충돌체를 매 프레임 갱신합니다.
 
 헤어 슬롯의 **바닐라 웨이트 영향**을 끄면 지배적인 커스텀 웨이트가 그 슬롯에 속한 정점만 별도 Blend 버퍼로 내보냅니다. 뿌리 주변 원본 웨이트로 지지 본을 찾고, 영향이 겹칠 때는 가장 큰 정규화 웨이트를 비교합니다. 동률이면 원본 스키닝을 유지합니다. 커스텀 물리 ON 분기에서만 ZZMI의 `vb2` 또는 SRMI의 `vb2`·`Resource\SRMI\BlendBuffer`를 교체합니다. [헤어 스키닝 바인딩](../source/injector/native_skinning.py)
 

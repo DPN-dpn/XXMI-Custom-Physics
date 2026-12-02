@@ -179,7 +179,7 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
         _PREVIEW_CACHE["active_bones"] = active_bones
         _PREVIEW_CACHE["morph_frames"] = morph_frames
         _PREVIEW_CACHE["chains"] = chains
-        if chains:
+        if chains and getattr(props, "enable_hair_body_collision", True):
             from ..core.hair_colliders import fit_hair_colliders
             _PREVIEW_CACHE["hair_colliders"] = fit_hair_colliders(context, props, chains)
         else:

@@ -48,6 +48,8 @@ class XXMI_PHYS_PT_injector(bpy.types.Panel):
             col.prop(props, "gimi_match_tolerance")
 
         col.separator()
+        if props.target_game != 'GIMI':
+            col.prop(props, "enable_hair_body_collision")
         col.prop(props, "debug_mode")
         if props.debug_mode:
             box = layout.box()

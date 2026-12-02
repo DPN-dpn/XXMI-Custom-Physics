@@ -16,7 +16,7 @@ BONE_CONFIG = (("root_idx", "uint"), ("aux_idx", "uint"), ("bone_type", "uint"),
 
 
 def namespace(game):
-    return f"XXMIPhysics{game}V1"
+    return rf"CustomPhysicsLib\{game}"
 
 
 def available(game):

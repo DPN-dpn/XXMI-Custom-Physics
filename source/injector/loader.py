@@ -46,6 +46,7 @@ def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
                 target_game = {'ZZZ': 'ZZMI', 'HSR': 'SRMI'}.get(stored_game, stored_game)
                 if target_game in ('ZZMI', 'SRMI', 'GIMI'):
                     props.target_game = target_game
+            props.enable_hair_body_collision = bool(cfg.get("enable_hair_body_collision", getattr(props, "enable_hair_body_collision", True)))
             props.debug_mode = bool(cfg.get("debug_mode", props.debug_mode))
             props.debug_toggle_key = str(cfg.get("debug_toggle_key", props.debug_toggle_key))
             bones_data = cfg.get("bones", {})

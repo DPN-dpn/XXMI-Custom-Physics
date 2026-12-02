@@ -440,6 +440,21 @@ def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_
                         vn = float(np.dot(V_pred[i + 1], n))
                         if vn < 0.0:
                             V_pred[i + 1] = V_pred[i + 1] - n * vn
+                    # Segment midpoint collision check so long segments don't cut across shoulders/back.
+                    p_mid = 0.5 * (P[i] + p_final)
+                    to_m = p_mid - col_c
+                    dist_m = float(np.linalg.norm(to_m))
+                    if dist_m < col_r and dist_m > 1e-6:
+                        nm = to_m / dist_m
+                        p_final = p_final + nm * (2.0 * (col_r - dist_m))
+                        pushed = p_final - P[i]
+                        p_len = float(np.linalg.norm(pushed))
+                        if p_len > 1e-6:
+                            direction = pushed / p_len
+                            p_final = P[i] + direction * seg_lens[i]
+                        vn = float(np.dot(V_pred[i + 1], nm))
+                        if vn < 0.0:
+                            V_pred[i + 1] = V_pred[i + 1] - nm * vn
             P[i + 1] = p_final
             v_tan = V_pred[i + 1] - direction * float(np.dot(V_pred[i + 1], direction))
             if hit_cone:

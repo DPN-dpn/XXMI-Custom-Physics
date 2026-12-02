@@ -45,11 +45,19 @@ void main()
         velocity = mul(step,inverseRotation)/dt;
     state[slot] = float4(origin.xyz,settings.x);
     state[slot+1] = float4(velocity,settings.x);
-    float3 x = frame[0].xyz, y = frame[1].xyz, z = frame[2].xyz;
-    if (abs(dot(x,cross(y,z))-1)<0.005 &&
-        all(abs(float3(dot(x,x),dot(y,y),dot(z,z))-1)<0.005)) {
-        state[slot+2] = float4(x,settings.x);
-        state[slot+3] = float4(y,0);
-        state[slot+4] = float4(z,0);
+    float3 rx = frame[0].xyz, ry = frame[1].xyz, rz = frame[2].xyz;
+    float lx = length(rx), ly = length(ry), lz = length(rz);
+    if (lx > 0.5 && lx < 2.0 && ly > 0.5 && ly < 2.0 && lz > 0.5 && lz < 2.0) {
+        float3 x = rx / lx;
+        float3 y = ry / ly;
+        float3 z = rz / lz;
+        if (dot(x, cross(y, z)) > 0.90 && abs(dot(x, y)) < 0.08) {
+            z = normalize(cross(x, y));
+            y = cross(z, x);
+            state[slot+2] = float4(x, settings.x);
+            state[slot+3] = float4(y, 0);
+            state[slot+4] = float4(z, 0);
+            state[slot+5] = float4(frame[3].xyz, 1.0);
+        }
     }
 }

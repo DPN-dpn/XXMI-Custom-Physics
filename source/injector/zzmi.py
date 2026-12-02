@@ -507,8 +507,12 @@ def inject_physics_zzmi(ini_path, matched_buffers, props, master_idx=None, num_b
     if not breast_entries:
         return
 
-    master_entry = max(breast_entries, key=lambda e: e[3])
-    master_idx = master_entry[0]
+    if master_idx is None:
+        master_entry = max(breast_entries, key=lambda e: e[3])
+        master_idx = master_entry[0]
+    else:
+        master_entry = next((e for e in breast_entries if e[0] == master_idx), max(breast_entries, key=lambda e: e[3]))
+        master_idx = master_entry[0]
     master_buf_filename = master_entry[2]
     master_draw_sec = master_entry[8].lower()
 
@@ -728,8 +732,12 @@ filename = {buf_filename}
 cs-t50 = ref ResourceLiveBody_{b_idx}
 cs-t55 = ref ResourcePhysicsMotionConfig_{master_idx}
 cs-t56 = ref ResourcePhysicsColTrack_{b_idx}
+ResourcePhysicsSavedCB13 = ref cs-cb13
+cs-cb13 = ref vs-cb1
 cs-u6 = ResourcePhysicsState_{master_idx}
 {run_shader("ZZMI", "Track")}
+cs-cb13 = ref ResourcePhysicsSavedCB13
+ResourcePhysicsSavedCB13 = null
 cs-t56 = null
 cs-t55 = null
 cs-u6 = null

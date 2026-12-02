@@ -4,8 +4,8 @@
 
 | 게임 | Mods 아래 설치 폴더 | INI 네임스페이스 | GitHub 자산 |
 | --- | --- | --- | --- |
-| ZZMI | `CustomPhysicsLib(ZZMI)` | `XXMIPhysicsZZMIV1` | `XXMI-Custom-Physics-Runtime-ZZMI.zip` |
-| SRMI | `CustomPhysicsLib(SRMI)` | `XXMIPhysicsSRMIV1` | `XXMI-Custom-Physics-Runtime-SRMI.zip` |
+| ZZMI | `CustomPhysicsLib(ZZMI)` | `CustomPhysicsLib\ZZMI` | `XXMI-Custom-Physics-Runtime-ZZMI.zip` |
+| SRMI | `CustomPhysicsLib(SRMI)` | `CustomPhysicsLib\SRMI` | `XXMI-Custom-Physics-Runtime-SRMI.zip` |
 | GIMI | `CustomPhysicsLib(GIMI)` | `CustomPhysicsRuntime` | `XXMI-Custom-Physics-Runtime-GIMI.zip` |
 
 기존 설치 폴더가 있다면 새 이름으로 바꾸거나 교체해 게임별로 한 사본만 유지합니다. 이름만 바꿀 때는 네임스페이스가 같아 캐릭터 모드를 재주입할 필요가 없습니다. 새 모핑 프레임이나 헤어 마디 데이터가 필요한 경우 애드온과 라이브러리를 갱신하고 캐릭터 모드를 다시 주입합니다.

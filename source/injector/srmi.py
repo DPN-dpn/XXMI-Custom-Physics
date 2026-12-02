@@ -468,7 +468,8 @@ filename = CustomPhysics/CustomPhysicsState_{master_idx}.buf
         idx, res_name, buf_filename, v_count, has_breast = entry[:5]
         orig_cs_res = f"{res_name}CS"
 
-        footer += f"""[CommandListPhysics_{idx}]
+        if idx == master_idx:
+            footer += f"""[CommandListPhysics_{idx}]
 x87 = time
 cs-t120 = IniParams
 cs-t50 = ref ResourceLiveMesh_{master_idx}
@@ -491,7 +492,29 @@ cs-t50 = null
 cs-t52 = null
 cs-t53 = null
 
-{shader_resources(f"ResourcePhysicsConfig_{idx}", f"CustomPhysicsConfig_{idx}")}{morph_frames_resource(idx) if has_morph_frames else ""}{chain_frames_resource(idx) if has_chain_frames else ""}[ResourcePhysicsAnimated_{idx}]
+"""
+        else:
+            # Non-master physics buffers only run Deform using the master buffer's updated PhysState
+            # (prevents mismatched LiveMesh/RestMesh pairs in Track.hlsl).
+            footer += f"""[CommandListPhysics_{idx}]
+cs-t52 = ref {orig_cs_res}
+cs-t53 = ref ResourcePhysicsMap_{idx}
+cs-u5 = ResourcePhysicsAnimated_{idx}
+cs-u6 = ResourcePhysicsState_{master_idx}
+cs-t55 = ref ResourcePhysicsConfig_{idx}
+{f"cs-t58 = ref ResourcePhysicsChainFrames_{idx}" if has_chain_frames else "cs-t58 = null"}
+{f"cs-t57 = ref ResourcePhysicsMorphFrames_{idx}" if has_morph_frames else "cs-t57 = null"}
+{run_shader("SRMI", "Deform")}
+cs-t58 = null
+cs-t57 = null
+cs-t55 = null
+cs-u5 = null
+cs-u6 = null
+cs-t52 = null
+cs-t53 = null
+
+"""
+        footer += f"""{shader_resources(f"ResourcePhysicsConfig_{idx}", f"CustomPhysicsConfig_{idx}")}{morph_frames_resource(idx) if has_morph_frames else ""}{chain_frames_resource(idx) if has_chain_frames else ""}[ResourcePhysicsAnimated_{idx}]
 type = RWStructuredBuffer
 stride = 40
 filename = {buf_filename}
@@ -508,8 +531,10 @@ filename = CustomPhysics/CustomPhysicsMap_{idx}.buf
 cs-t50 = ref ResourceLiveBody_{b_idx}
 cs-t55 = ref ResourcePhysicsConfig_{master_idx}
 cs-t56 = ref ResourcePhysicsColTrack_{b_idx}
+cs-cb13 = ref vs-cb1
 cs-u6 = ResourcePhysicsState_{master_idx}
 {run_shader("SRMI", "Track")}
+cs-cb13 = null
 cs-t56 = null
 cs-t55 = null
 cs-u6 = null

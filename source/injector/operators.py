@@ -327,7 +327,7 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
             skinning_bindings = {}
             ini_buf_records = {}
             world_colliders = []
-            if world_chains:
+            if world_chains and getattr(props, "enable_hair_body_collision", True):
                 from ..core.hair_colliders import fit_hair_colliders
                 world_colliders = fit_hair_colliders(context, props, world_chains)
 
@@ -859,6 +859,11 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
 
                     total_injected_buffers += 1
 
+                has_chain_in_buf = bool(world_chains) and any(
+                    float(w_out_list[bi].max()) > 0.001
+                    for bi, bn in enumerate(active_bones)
+                    if bn in world_chains
+                )
                 col_elig_mask = (sum(w_out_list) < 0.0001) & (rig_out < 0.5)
                 ini_buf_records[idx] = {
                     "idx": idx,
@@ -870,6 +875,7 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                     "world_to_buf_mat": world_to_buf_mat,
                     "eligible_mask": col_elig_mask,
                     "has_physics": has_physics,
+                    "has_chain": has_chain_in_buf,
                 }
                 peak_0 = int(w_out_list[0].argmax()) if max_bone_weights[0] > 1e-4 else 0
                 peak_1 = int(w_out_list[1].argmax()) if (num_bones > 1 and max_bone_weights[1] > 1e-4) else peak_0
@@ -878,7 +884,10 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
             if matched_in_ini:
                 physics_entries = [e for e in matched_in_ini if e[4]]
                 if physics_entries:
-                    master_entry = max(physics_entries, key=lambda e: e[3])
+                    # Prefer a buffer carrying authored hair chains so TrackHead tracks rigid head/scalp vertices
+                    # instead of a larger Body mesh that has no head vertices.
+                    chain_entries = [e for e in physics_entries if ini_buf_records.get(e[0], {}).get("has_chain")]
+                    master_entry = max(chain_entries or physics_entries, key=lambda e: e[3])
                     master_idx = master_entry[0]
                 else:
                     master_entry = matched_in_ini[0]
