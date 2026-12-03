@@ -145,7 +145,7 @@ def _step_preview_ode(t, props, active_bones):
     return disps_out
 
 
-def _rotated_preview_positions(obj, indices, base_coords, weights, transforms, gimi):
+def _rotated_preview_positions(obj, indices, base_coords, weights, transforms):
     local = np.asarray([base_coords[i] for i in indices], dtype=np.float64)
     to_world = np.asarray(obj.matrix_world)
     to_local = np.asarray(obj.matrix_world.inverted_safe())
@@ -155,11 +155,7 @@ def _rotated_preview_positions(obj, indices, base_coords, weights, transforms, g
         for name in transforms
     ])
     weights_matrix[weights_matrix <= 1e-4] = 0
-    if gimi:
-        world = to_game_axes(world)
     deformed = deform_positions(world, weights_matrix, list(transforms.values()))
-    if gimi:
-        deformed = deformed[:, [0, 2, 1]] * (1, -1, 1)
     return deformed @ to_local[:3, :3].T + to_local[:3, 3]
 
 
@@ -205,13 +201,9 @@ def preview_frame_handler(scene, depsgraph=None):
         }
 
     max_disp = max_disp_scale * max_strength
-    is_gimi = props.target_game == "GIMI"
     transforms = {}
     for name, points in _PREVIEW_CACHE.get("morph_frames", {}).items():
         drive = np.asarray(disps_by_bone[name])
-        if is_gimi:
-            drive = to_game_axes(drive) * (1.5, 3.0, 0.0)
-            points = to_game_axes(points)
         transforms[name] = swing_transform(swing_frame(points), drive * bone_meta[name]["scale"])
 
     chains = _PREVIEW_CACHE.get("chains", {})
@@ -243,7 +235,7 @@ def preview_frame_handler(scene, depsgraph=None):
     pose_snapshot = _PREVIEW_CACHE.get("pose_snapshot")
     if pose_snapshot is not None:
         try:
-            update_pose(pose_snapshot, transforms, is_gimi, chain_poses)
+            update_pose(pose_snapshot, transforms, False, chain_poses)
         except ReferenceError:
             restore_pose(_PREVIEW_CACHE.pop("pose_snapshot"))
 
@@ -303,7 +295,7 @@ def preview_frame_handler(scene, depsgraph=None):
             chain_offset = chain_offset @ np.asarray(world_to_local).T
 
         rotated = _rotated_preview_positions(
-            obj, active_indices, base_coords, weights_by_bone, transforms, is_gimi,
+            obj, active_indices, base_coords, weights_by_bone, transforms,
         ) if transforms and len(active_indices) else None
         for offset, i in enumerate(active_indices):
             base_co = Vector(rotated[offset]) if rotated is not None else base_coords[i]

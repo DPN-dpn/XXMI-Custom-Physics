@@ -28,7 +28,6 @@ class BustMorphBonePlugin(BoneTypePlugin):
     is_chain = False
     preview_uses_shader_coordinates = True
     supports_root_rotation = True
-    gimi_runtime_kind = "MORPH"
     is_morph_shell = True
     supports_pair_bridge = True
     supports_sheet_curtain = False

@@ -84,17 +84,6 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
             self.report({'ERROR'}, str(error))
             return {'CANCELLED'}
 
-        if target_game == 'GIMI' and target_mod_input:
-            from .gimi_blender import export_physics
-
-            try:
-                ini_count, profile_count = export_physics(context, props, target_mod_input)
-            except (OSError, ValueError) as error:
-                self.report({'ERROR'}, str(error))
-                return {'CANCELLED'}
-            self.report({'INFO'}, f"GIMI 내보내기 완료: INI {ini_count}개, 물리 프로필 {profile_count}개")
-            return {'FINISHED'}
-
         if not target_mod_input or not os.path.exists(target_mod_input):
             self.report({'ERROR'}, "모드 폴더 경로를 먼저 지정해주세요.")
             return {'CANCELLED'}
@@ -965,17 +954,6 @@ class XXMI_OT_rollback_custom_physics(bpy.types.Operator):
 
         if props.is_preview_running:
             stop_physics_preview(context)
-
-        if props.target_game == 'GIMI' and target_mod_input:
-            from .gimi_blender import rollback_physics
-
-            try:
-                ini_count = rollback_physics(target_mod_input)
-            except (OSError, ValueError) as error:
-                self.report({'ERROR'}, str(error))
-                return {'CANCELLED'}
-            self.report({'INFO'}, f"GIMI INI {ini_count}개 복원")
-            return {'FINISHED'}
 
         if not target_mod_input or not os.path.exists(target_mod_input):
             self.report({'ERROR'}, "모드 폴더 경로를 먼저 지정해주세요.")

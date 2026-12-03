@@ -12,7 +12,7 @@ GITHUB_API_LATEST_URL = "https://api.github.com/repos/DPN-dpn/XXMI-Custom-Physic
 ADDON_ASSET_NAME = "XXMI-Custom-Physics.zip"
 RUNTIME_ASSET_NAMES = {
     game: f"XXMI-Custom-Physics-Runtime-{game}.zip"
-    for game in ("ZZMI", "SRMI", "GIMI")
+    for game in ("ZZMI", "SRMI")
 }
 
 

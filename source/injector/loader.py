@@ -19,8 +19,7 @@ def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
     모드 폴더(또는 CustomPhysics 서브폴더)의 XXMI_Physics_Config.json 또는 주입된 HLSL/INI/Map.buf를 읽어
     물리 시뮬레이션 파라미터, 가상 뼈대(XXMI_Breast_Rig), 가슴 및 강체(XXMI_Role_Rigid) 정점 그룹을 100% 복원합니다.
     """
-    gimi_target = props.target_game == 'GIMI'
-    physics_dir = os.path.join(mod_folder, "PhysicsData" if gimi_target else "CustomPhysics")
+    physics_dir = os.path.join(mod_folder, "CustomPhysics")
     if not os.path.isdir(physics_dir):
         physics_dir = mod_folder
 
@@ -44,7 +43,7 @@ def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
             stored_game = cfg.get("target_game")
             if isinstance(stored_game, str):
                 target_game = {'ZZZ': 'ZZMI', 'HSR': 'SRMI'}.get(stored_game, stored_game)
-                if target_game in ('ZZMI', 'SRMI', 'GIMI'):
+                if target_game in ('ZZMI', 'SRMI'):
                     props.target_game = target_game
             props.enable_hair_body_collision = bool(cfg.get("enable_hair_body_collision", getattr(props, "enable_hair_body_collision", True)))
             props.debug_mode = bool(cfg.get("debug_mode", props.debug_mode))
@@ -224,11 +223,6 @@ def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
                 if n_floats >= 2:
                     pairs.append((mp, pp, p_vc))
                     break
-
-    if gimi_target:
-        from .gimi_blender import saved_weight_pairs
-
-        pairs = saved_weight_pairs(mod_folder, ini_path, [slot.name for slot in physical_bone_items(props) if slot.name.strip()])
 
     # 2. 본 데이터가 JSON에 없는 경우 Map.buf와 Position.buf로부터 역추정
     if not bones_data and pairs:

@@ -23,16 +23,11 @@
 
 헤어 슬롯의 **바닐라 웨이트 영향**을 끄면 지배적인 커스텀 웨이트가 그 슬롯에 속한 정점만 별도 Blend 버퍼로 내보냅니다. 뿌리 주변 원본 웨이트로 지지 본을 찾고, 영향이 겹칠 때는 가장 큰 정규화 웨이트를 비교합니다. 동률이면 원본 스키닝을 유지합니다. 커스텀 물리 ON 분기에서만 ZZMI의 `vb2` 또는 SRMI의 `vb2`·`Resource\SRMI\BlendBuffer`를 교체합니다. [헤어 스키닝 바인딩](../source/injector/native_skinning.py)
 
-## GIMI
-
-`PhysicsData/`에 편집 설정과 Position 리소스별 프로필을 저장합니다. 의상 조건에 따라 Position과 인덱스 버퍼를 찾아 프로필을 분리하고, 가슴 본의 뿌리 회전을 위해 `RootFrames.buf`를 포함합니다. 웨이트, 레스트 프레임, 기울기, 상태 데이터는 `CustomPhysicsRuntime`에 전달됩니다. 이 내보내기는 런타임 API 1과 뿌리 회전을 제공하는 기능 수준 4 이상을 사용합니다. 포함된 라이브러리는 기능 수준 5입니다. [GIMI 프로필과 어댑터](../source/injector/gimi.py) · [Blender 내보내기](../source/injector/gimi_blender.py)
-
 ## 토글, 재주입, 원복
 
 - **토글**은 주입 패널에서 키를 고르며 기본은 `h`입니다. ZZMI와 SRMI의 상태 알림은 `ShaderFixes/help.ini`의 텍스트 렌더러를 호출합니다. SRMI는 주입한 구성에 토글 섹션을 생성합니다.
 - **재주입**은 생성 마커와 보존한 원래 바인딩을 기준으로 INI를 다시 구성합니다. 여러 캐릭터 모드가 같은 라이브러리를 사용합니다.
 - **ZZMI·SRMI 원복**은 생성 마커를 정리하거나 `.ini.bak`을 사용합니다. 캐릭터의 `CustomPhysics/`와 알려진 루트 생성 파일도 정리합니다.
-- **GIMI 원복**은 생성한 INI 구문을 제거합니다. 프로필 데이터와 백업은 `PhysicsData/`에 남습니다.
 
 ## 다시 불러오기
 

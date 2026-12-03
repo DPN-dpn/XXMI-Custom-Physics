@@ -33,7 +33,6 @@ class BoneTypePlugin:
     follows_authored_chain: bool = False
     shader_chain_motion_call = ""
     scale_authored_chain_drive: bool = False
-    gimi_runtime_kind = None
     weight_input_fields = ()
     is_morph_shell: bool = False    # 다층 쉘 방사형 비침투 배리어(속살-겉옷) 적용 대상 여부
     supports_pair_bridge: bool = False      # 대칭/인접 쌍(좌·우 가슴, 좌·우 엉덩이) 브릿지 블렌딩 여부

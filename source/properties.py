@@ -497,7 +497,6 @@ class XXMI_PG_custom_physics_props(bpy.types.PropertyGroup):
         items=[
             ('ZZMI', "젠레스 존 제로 (ZZMI)", "젠레스 존 제로 모드 전용으로 최적화하여 주입합니다"),
             ('SRMI', "붕괴: 스타레일 (SRMI)", "붕괴: 스타레일 모드 전용으로 최적화하여 주입합니다"),
-            ('GIMI', "원신 (GIMI)", "별도 GIMI 공용 런타임용 물리 데이터를 내보냅니다"),
         ],
         default='ZZMI'
     )
@@ -506,21 +505,6 @@ class XXMI_PG_custom_physics_props(bpy.types.PropertyGroup):
         name="모드 폴더",
         description="물리를 적용할 모드 폴더 경로입니다",
         subtype='NONE'
-    )
-
-    gimi_position_resource: bpy.props.StringProperty(
-        name="Position 리소스",
-        description="비워두면 웨이트가 일치하는 원신 Position 리소스를 모두 사용합니다",
-    )
-
-    gimi_match_tolerance: bpy.props.FloatProperty(
-        name="정점 매칭 거리",
-        description="Blender와 원신 버퍼 사이의 최대 위치 차이",
-        default=0.0008,
-        min=0.00001,
-        max=0.02,
-        precision=4,
-        subtype='DISTANCE',
     )
 
     merge_existing: bpy.props.BoolProperty(
