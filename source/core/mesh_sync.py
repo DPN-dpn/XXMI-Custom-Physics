@@ -655,14 +655,13 @@ def enforce_radial_monotonic_non_penetration(target_objs, bone_info, active_bone
             "coincident_map": coincident_map,
         })
 
-        active_vert_mask = (w_sum > 0.0005) & ~rigid_mask
-        uniq_c = np.unique(comp_labels[active_vert_mask])
+        shell_vert_mask = (w_sum > 0.0005) | (rigid_mask & in_region_mask)
+        uniq_c = np.unique(comp_labels[shell_vert_mask])
         for cid in uniq_c.tolist():
             cid = int(cid)
             c_mask = (comp_labels == cid)
-            if float(np.mean(rigid_mask[c_mask])) > 0.5:
-                continue
-            active_c_vis = np.nonzero(c_mask & active_vert_mask)[0]
+            is_rigid_shell = float(np.mean(rigid_mask[c_mask])) > 0.5
+            active_c_vis = np.nonzero(c_mask & (shell_vert_mask if is_rigid_shell else ((w_sum > 0.0005) & ~rigid_mask)))[0]
             if len(active_c_vis) < 3:
                 continue
 
@@ -690,6 +689,7 @@ def enforce_radial_monotonic_non_penetration(target_objs, bone_info, active_bone
                 "bvh": bvh,
                 "local_tris": local_tris,
                 "global_tris": valid_global_tris,
+                "is_rigid_shell": is_rigid_shell,
             }
 
     if len(cand_shells) < 2:
@@ -710,6 +710,8 @@ def enforce_radial_monotonic_non_penetration(target_objs, bone_info, active_bone
     outer_of = {k: set() for k in shell_keys}
     for key_i in shell_keys:
         sh_i = cand_shells[key_i]
+        if sh_i["is_rigid_shell"]:
+            continue
         st_i = obj_states[sh_i["o_idx"]]
         world_i = st_i["world"]
         out_dirs_np_i = st_i["out_dirs_np"]
@@ -721,12 +723,14 @@ def enforce_radial_monotonic_non_penetration(target_objs, bone_info, active_bone
         for key_j in shell_keys:
             if key_i == key_j:
                 continue
-            bvh_j = cand_shells[key_j]["bvh"]
+            sh_j = cand_shells[key_j]
+            bvh_j = sh_j["bvh"]
+            max_outer_d = 0.012 if sh_j["is_rigid_shell"] else 0.008
             ds_list = []
             for vi in sample_vis_i.tolist():
                 p_i = Vector(world_i[vi])
-                loc, norm, tidx, dist = bvh_j.find_nearest(p_i, 0.008)
-                if loc is not None and norm is not None and 0.00025 <= dist <= 0.008:
+                loc, norm, tidx, dist = bvh_j.find_nearest(p_i, max_outer_d)
+                if loc is not None and norm is not None and 0.00025 <= dist <= max_outer_d:
                     od_v = Vector(out_dirs_np_i[vi])
                     n_vec = Vector(norm)
                     if n_vec.dot(od_v) < 0.0:
@@ -743,14 +747,17 @@ def enforce_radial_monotonic_non_penetration(target_objs, bone_info, active_bone
     total_adjusted = 0
 
     for key_i in ordered_keys:
+        sh_i = cand_shells[key_i]
+        if sh_i["is_rigid_shell"]:
+            continue
         outers = outer_of[key_i]
         if not outers:
             continue
-        sh_i = cand_shells[key_i]
         st_i = obj_states[sh_i["o_idx"]]
         world_i = st_i["world"]
         out_dirs_np_i = st_i["out_dirs_np"]
         w_mat_i = st_i["w_mat"]
+        w_orig_i = st_i["w_orig"]
 
         proj_map_i = {}
         for vi in sh_i["active_c_vis"].tolist():
@@ -769,7 +776,9 @@ def enforce_radial_monotonic_non_penetration(target_objs, bone_info, active_bone
                     dvec = loc - p_i
                     d_norm = dvec.dot(n_vec)
                     d_tang = (dvec - d_norm * n_vec).length
-                    if d_norm >= -0.0005 and d_tang <= 0.008:
+                    norm_min = -0.002 if sh_j["is_rigid_shell"] else -0.0005
+                    tang_limit = 0.012 if sh_j["is_rigid_shell"] else 0.008
+                    if d_norm >= norm_min and d_tang <= tang_limit:
                         best_dist = dist
                         best_hit = (sh_j, loc, int(tidx), d_norm, d_tang)
 
@@ -783,7 +792,10 @@ def enforce_radial_monotonic_non_penetration(target_objs, bone_info, active_bone
                     loc, Vector(world_j[t0]), Vector(world_j[t1]), Vector(world_j[t2])
                 )
 
-                alpha = 1.0 if d_tang <= 0.0025 else max(0.0, (0.008 - d_tang) / 0.0055)
+                if sh_j["is_rigid_shell"]:
+                    alpha = 1.0 if d_tang <= 0.006 else max(0.0, (0.012 - d_tang) / 0.006)
+                else:
+                    alpha = 1.0 if d_tang <= 0.0025 else max(0.0, (0.008 - d_tang) / 0.0055)
                 proj_map_i[vi] = (sh_j, t0, t1, t2, bu, bv, bw, alpha, float(w_mat_i[0, vi]) if num_bones > 0 else 0.0)
                 for bi in range(num_bones):
                     w_tri = float(bu * w_mat_j[bi, t0] + bv * w_mat_j[bi, t1] + bw * w_mat_j[bi, t2])
@@ -914,11 +926,12 @@ def enforce_radial_monotonic_non_penetration(target_objs, bone_info, active_bone
                         if not rig_i[sv_twin]:
                             s_accum.setdefault(sv_twin, []).append(c_mean_vec)
 
+            blend_to_outer = 0.85 if sh_j["is_rigid_shell"] else 0.70
             for sv, cm_list in s_accum.items():
                 n_h = float(len(cm_list))
                 for bi in range(num_bones):
                     cm = sum(v[bi] for v in cm_list) / n_h
-                    w_mat_i[bi, sv] = 0.70 * cm + 0.30 * float(w_mat_i[bi, sv])
+                    w_mat_i[bi, sv] = blend_to_outer * cm + (1.0 - blend_to_outer) * float(w_mat_i[bi, sv])
                 total_adjusted += 1
 
             _sync_in_memory_coincident(st_i)

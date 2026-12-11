@@ -36,18 +36,29 @@ def main():
             if game == "ZZMI":
                 track = "#define XXMI_TRACK_OBJECT_FRAME 1\n" + track
             (output / "Track.hlsl").write_text(track, encoding="utf-8")
-            travel_ini = ""
+            extra_ini = ""
             if game == "SRMI":
-                travel_ini = (
+                stages_56 = srmi.export_vertex_physics_config_srmi(None, 0, 0, props, vertex_stride=56)
+                for name, source in zip(("Motion56", "Deform56"), stages_56):
+                    (output / f"{name}.hlsl").write_text(source, encoding="utf-8")
+                (output / "Track56.hlsl").write_text("#define XXMI_VERTEX_STRIDE_56 1\n" + track, encoding="utf-8")
+                extra_ini = (
+                    "\n[CustomShaderTrack56]\ncs = Track56.hlsl\nDispatch = 1, 1, 1\n\n"
+                    "[CustomShaderMotion56]\ncs = Motion56.hlsl\nDispatch = 1, 1, 1\n\n"
+                    f"[CustomShaderDeform56]\ncs = Deform56.hlsl\nDispatch = {shared.DEFORM_GROUPS}, 1, 1\n"
                     "\n[CustomShaderTravel]\ncs = Travel.hlsl\ncs-cb12 = ref vs-cb2\n"
                     "cs-cb13 = ref vs-cb1\ncs-t120 = IniParams\nDispatch = 1, 1, 1\n"
                 )
             (output / "Runtime.ini").write_text(
                 f"namespace = {namespace}\n\n"
-                "[Constants]\nglobal $available = 1\n\n"
+                "[Constants]\n"
+                "global $available = 1\n"
+                "global persist $enable = 1\n"
+                "global $last_toggle_time = -1\n\n"
+                f"{shared.toggle_runtime_ini()}\n"
                 "[CustomShaderTrack]\ncs = Track.hlsl\nDispatch = 1, 1, 1\n\n"
                 "[CustomShaderMotion]\ncs = Motion.hlsl\nDispatch = 1, 1, 1\n\n"
-                f"[CustomShaderDeform]\ncs = Deform.hlsl\nDispatch = {shared.DEFORM_GROUPS}, 1, 1\n{travel_ini}",
+                f"[CustomShaderDeform]\ncs = Deform.hlsl\nDispatch = {shared.DEFORM_GROUPS}, 1, 1\n{extra_ini}",
                 encoding="utf-8",
             )
     finally:

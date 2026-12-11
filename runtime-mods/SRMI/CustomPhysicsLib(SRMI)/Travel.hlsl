@@ -15,10 +15,9 @@ void main()
     uint slot = 8*bones+12;
     float4 previous = state[slot];
     float dt = settings.x-previous.w;
-    if (dt == 0 || !all(isfinite(origin.xyz))) return;
+    if (dt == 0 || !all(isfinite(frame[3])) || abs(frame[3].w-1)>.001) return;
     float4x4 basis = float4x4(frame[0],frame[1],frame[2],frame[3]);
     float4x4 inv = float4x4(inverseFrame[0],inverseFrame[1],inverseFrame[2],inverseFrame[3]);
-    if (!all(isfinite(frame[3])) || distance(frame[3].xyz,origin.xyz)>5 || abs(frame[3].w-1)>.001) return;
     float4x4 product = mul(basis,inv);
     bool storedInverseValid = true;
     [unroll] for (uint i = 0; i < 4; ++i) {
@@ -39,11 +38,14 @@ void main()
         if (abs(determinant(rotation) - 1) > .005)
             return;
     }
-    float3 step = origin.xyz-previous.xyz;
+    bool hasActorOrigin = all(isfinite(origin)) && abs(origin.w-1)<.001
+                       && length(origin.xyz)>0.001 && distance(frame[3].xyz,origin.xyz)<=5;
+    float3 worldPos = hasActorOrigin ? origin.xyz : frame[3].xyz;
+    float3 step = worldPos-previous.xyz;
     float3 velocity = 0;
     if(previous.w>0 && dt>=.002 && dt<=.15 && length(step)<max(.35, 25.0*dt))
         velocity = mul(step,inverseRotation)/dt;
-    state[slot] = float4(origin.xyz,settings.x);
+    state[slot] = float4(worldPos,settings.x);
     state[slot+1] = float4(velocity,settings.x);
     float3 rx = frame[0].xyz, ry = frame[1].xyz, rz = frame[2].xyz;
     float lx = length(rx), ly = length(ry), lz = length(rz);

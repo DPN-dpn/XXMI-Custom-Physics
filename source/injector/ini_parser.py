@@ -59,7 +59,7 @@ def _clean_injected_lines(lines):
             continue
 
         ll = l.lower()
-        if "resourcephysicsanimated_" in ll or "customshaderphysics_" in ll or "customshaderphysicsmotion_" in ll or "resourceskinnedmesh_" in ll or "resourcelivemesh_" in ll or "resourcelivebody_" in ll or "commandlistphysicsbodycol_" in ll or "resourcephysicsstate_" in ll:
+        if "resourcephysicsanimated_" in ll or "customshaderphysics_" in ll or "customshaderphysicsmotion_" in ll or "resourceskinnedmesh_" in ll or "resourcelivemesh_" in ll or "resourcelivebody_" in ll or "commandlistphysicsbodycol_" in ll or "resourcephysicsstate_" in ll or "$xxmi_phys_active" in ll:
             modified = True
             continue
 
@@ -139,6 +139,9 @@ def _find_draw_section(sections, blend_sec):
     return cand_draw_sec or blend_sec
 
 
+SUPPORTED_POSITION_STRIDES = (40, 56)
+
+
 def _find_position_buffers(target_dir, mod_ini_path=None):
     """
     모드 .ini 파일에서 Position.buf 버퍼와 Draw/Blend 섹션 매핑을 파싱하여 반환합니다.
@@ -161,13 +164,22 @@ def _find_position_buffers(target_dir, mod_ini_path=None):
     sections = _parse_ini_sections(clean_lines)
 
     res_to_filename = {}
+    res_to_stride = {}
     for sec_name, s_lines in sections.items():
         if sec_name.lower().startswith('resource') and not sec_name.lower().startswith('resourcecustomphysicsextracted'):
             for line in s_lines:
                 parts = line.split('=', 1)
-                if len(parts) == 2 and parts[0].strip().lower() == 'filename':
-                    fname = parts[1].strip()
-                    res_to_filename[sec_name] = fname
+                if len(parts) != 2:
+                    continue
+                key = parts[0].strip().lower()
+                val = parts[1].strip()
+                if key == 'filename':
+                    res_to_filename[sec_name] = val
+                elif key == 'stride':
+                    try:
+                        res_to_stride[sec_name] = int(val)
+                    except ValueError:
+                        pass
 
     draw_sec_vb0 = {}
     for sec_name, s_lines in sections.items():
@@ -204,10 +216,21 @@ def _find_position_buffers(target_dir, mod_ini_path=None):
             continue
 
         file_size = os.path.getsize(norm_path)
-        if file_size % 40 == 0 and file_size > 0:
+        if file_size <= 0:
+            continue
+
+        declared_stride = res_to_stride.get(actual_res)
+        if declared_stride in SUPPORTED_POSITION_STRIDES and file_size % declared_stride == 0:
+            stride = declared_stride
+        elif declared_stride is None:
+            stride = next((s for s in SUPPORTED_POSITION_STRIDES if file_size % s == 0), None)
+        else:
+            stride = None
+
+        if stride is not None:
             seen_fnames.add(norm_path.lower())
             draw_sec = _find_draw_section(sections, blend_sec)
-            matched_buffers.append((idx, actual_res, raw_fname, file_size // 40, norm_path, blend_sec, draw_sec))
+            matched_buffers.append((idx, actual_res, raw_fname, file_size // stride, norm_path, blend_sec, draw_sec, stride))
             idx += 1
 
     return matched_buffers

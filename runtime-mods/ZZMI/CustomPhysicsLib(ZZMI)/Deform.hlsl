@@ -233,6 +233,9 @@ void ApplyMorphSwing(inout Vertex v, float4 real, float4 dual)
     v.position = RotateMorphVector(v.position, q) + translation;
     v.normal = RotateMorphVector(v.normal, q);
     v.tangent.xyz = RotateMorphVector(v.tangent.xyz, q);
+#ifdef XXMI_VERTEX_STRIDE_56
+    v.tangent1.xyz = RotateMorphVector(v.tangent1.xyz, q);
+#endif
 }
 
 

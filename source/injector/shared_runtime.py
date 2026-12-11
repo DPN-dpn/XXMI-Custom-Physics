@@ -23,6 +23,48 @@ def available(game):
     return rf"$\{namespace(game)}\available == 1"
 
 
+def enabled(game):
+    return rf"$\{namespace(game)}\enable == 1"
+
+
+def toggle_command(game):
+    return rf"run = CommandList\{namespace(game)}\Toggle"
+
+
+def toggle_runtime_ini():
+    return (
+        "[CommandListToggle]\n"
+        "if $last_toggle_time != time\n"
+        "    $last_toggle_time = time\n"
+        "    if $enable == 0\n"
+        "        $enable = 1\n"
+        "        pre Resource\\ShaderFixes\\help.ini\\Notification = ResourceXXMIPhysOn\n"
+        "    else\n"
+        "        $enable = 0\n"
+        "        pre Resource\\ShaderFixes\\help.ini\\Notification = ResourceXXMIPhysOff\n"
+        "    endif\n"
+        "    pre run = CustomShader\\ShaderFixes\\help.ini\\FormatText\n"
+        "    pre $\\ShaderFixes\\help.ini\\notification_timeout = time + 1.0\n"
+        "endif\n\n"
+        "[ResourceXXMIPhysOn]\n"
+        "type = Buffer\n"
+        "data = \"Custom Physics: ON\"\n\n"
+        "[ResourceXXMIPhysOff]\n"
+        "type = Buffer\n"
+        "data = \"Custom Physics: OFF\"\n"
+    )
+
+
+def toggle_key_section(game, toggle_key):
+    return (
+        "[KeyXXMIPhysToggle]\n"
+        f"Key = {toggle_key}\n"
+        f"condition = $xxmi_phys_active == 1 && {available(game)}\n"
+        "type = hold\n"
+        f"{toggle_command(game)}\n\n"
+    )
+
+
 def run_shader(game, stage):
     return rf"run = CustomShader\{namespace(game)}\{stage}"
 
@@ -139,7 +181,7 @@ def _tracking_triangle(positions, eligible):
     return indices
 
 
-def _rigid_head_triangle(positions, eligible, blend_file):
+def _rigid_bone_triangle(positions, eligible, blend_file, prefer_center=False):
     import numpy as np
 
     skin = np.fromfile(blend_file, dtype="<f4")
@@ -150,9 +192,30 @@ def _rigid_head_triangle(positions, eligible, blend_file):
     lane = weights.argmax(axis=1)
     rows = np.arange(len(skin))
     pure = eligible & (weights[rows, lane] >= 0.99999)
+    if not np.any(pure):
+        return None
     indices = skin[:, 4:].copy().view("<u4")[rows, lane]
     bones, counts = np.unique(indices[pure], return_counts=True)
-    for bone in bones[np.argsort(-counts, kind="stable")]:
+    ordered = bones[np.argsort(-counts, kind="stable")]
+
+    if prefer_center:
+        elig_pts = positions[eligible & np.isfinite(positions).all(axis=1)]
+        x_mid = float(np.median(elig_pts[:, 0])) if len(elig_pts) else 0.0
+        centered = []
+        fallback = []
+        for bone in ordered:
+            b_mask = pure & (indices == bone)
+            b_pts = positions[b_mask]
+            if len(b_pts) < 3:
+                continue
+            x_off = abs(float(np.median(b_pts[:, 0])) - x_mid)
+            if x_off <= 0.18:
+                centered.append(bone)
+            else:
+                fallback.append(bone)
+        ordered = list(centered) + list(fallback)
+
+    for bone in ordered:
         triangle = _tracking_triangle(positions, pure & (indices == bone))
         if len(set(triangle)) == 3:
             return triangle
@@ -160,11 +223,25 @@ def _rigid_head_triangle(positions, eligible, blend_file):
 
 
 def export_actor_anchors(export_dir, idx, positions, eligible, head_eligible=None, blend_file=None):
-    """Keep the actor and optional head tracking samples independent."""
-    indices = _tracking_triangle(positions, eligible)
+    """Keep the actor and optional head tracking samples independent and on rigid core bones."""
+    import numpy as np
+
+    rigid_actor = _rigid_bone_triangle(positions, eligible, blend_file, prefer_center=True) if blend_file else None
+    if rigid_actor is not None:
+        indices = rigid_actor
+    else:
+        valid = eligible & np.isfinite(positions).all(axis=1)
+        if np.any(valid):
+            x_mid = float(np.median(positions[valid, 0]))
+            core = valid & (np.abs(positions[:, 0] - x_mid) <= 0.18)
+            core_tri = _tracking_triangle(positions, core) if int(np.count_nonzero(core)) >= 3 else (0, 0, 0)
+            indices = core_tri if len(set(core_tri)) == 3 else _tracking_triangle(positions, eligible)
+        else:
+            indices = _tracking_triangle(positions, eligible)
+
     if head_eligible is not None:
         region = eligible & head_eligible
-        rigid = _rigid_head_triangle(positions, region, blend_file) if blend_file else None
+        rigid = _rigid_bone_triangle(positions, region, blend_file, prefer_center=False) if blend_file else None
         indices += rigid or _tracking_triangle(positions, region)
     (Path(export_dir) / f"CustomPhysicsTrack_{idx}.buf").write_bytes(pack(f"<{len(indices)}I", *indices))
 
@@ -261,9 +338,9 @@ float3 StabilizeActorDelta(float3 measured, float3 root, float time, float dt, u
 """
 
 
-def actor_tracking_ini(game, idx):
+def actor_tracking_ini(game, idx, stage="Track"):
     return f"""cs-t56 = ref ResourcePhysicsTrack_{idx}
-{run_shader(game, "Track")}
+{run_shader(game, stage)}
 cs-t56 = null"""
 
 
@@ -330,6 +407,9 @@ void ApplyMorphSwing(inout Vertex v, float4 real, float4 dual)
     v.position = RotateMorphVector(v.position, q) + translation;
     v.normal = RotateMorphVector(v.normal, q);
     v.tangent.xyz = RotateMorphVector(v.tangent.xyz, q);
+#ifdef XXMI_VERTEX_STRIDE_56
+    v.tangent1.xyz = RotateMorphVector(v.tangent1.xyz, q);
+#endif
 }
 """
 

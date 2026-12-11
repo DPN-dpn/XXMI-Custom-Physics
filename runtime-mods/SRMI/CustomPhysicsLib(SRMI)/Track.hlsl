@@ -3,6 +3,9 @@ struct Vertex {
     float3 position;
     float3 normal;
     float4 tangent;
+#ifdef XXMI_VERTEX_STRIDE_56
+    float4 tangent1;
+#endif
 };
 
 StructuredBuffer<Vertex> LiveMesh : register(t50);

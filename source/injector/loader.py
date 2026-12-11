@@ -12,6 +12,7 @@ from ..utils import ensure_object_visible
 from ..bone.rig import get_or_create_breast_rig
 from ..core.weight_state import remember_weight_inputs
 from .buffer_io import _find_best_transform_for_object
+from .ini_parser import _find_position_buffers
 
 
 def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
@@ -213,23 +214,50 @@ def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
         if f.lower().endswith("position.buf")
     ]
 
+    ini_stride_map = {}
+    ini_candidates = []
+    if ini_path and os.path.isfile(ini_path):
+        ini_candidates.append(ini_path)
+    for f in os.listdir(mod_folder):
+        if f.lower().endswith(".ini"):
+            full_ini = os.path.join(mod_folder, f)
+            if full_ini not in ini_candidates:
+                ini_candidates.append(full_ini)
+    for cand_ini in ini_candidates:
+        try:
+            for item in _find_position_buffers(cand_ini):
+                if len(item) >= 8:
+                    ini_stride_map[os.path.normpath(item[4]).lower()] = int(item[7])
+        except Exception:
+            pass
+
     pairs = []
     for mp in map_files:
         m_size = os.path.getsize(mp)
+        matched = False
         for pp in pos_files:
-            p_vc = os.path.getsize(pp) // 40
-            if p_vc > 0 and m_size % (p_vc * 4) == 0:
-                n_floats = m_size // (p_vc * 4)
-                if n_floats >= 2:
-                    pairs.append((mp, pp, p_vc))
-                    break
+            p_size = os.path.getsize(pp)
+            declared_stride = ini_stride_map.get(os.path.normpath(pp).lower())
+            stride_candidates = (declared_stride,) if declared_stride in (40, 56) else (40, 56)
+            for stride in stride_candidates:
+                if p_size % stride != 0:
+                    continue
+                p_vc = p_size // stride
+                if p_vc > 0 and m_size % (p_vc * 4) == 0:
+                    n_floats = m_size // (p_vc * 4)
+                    if n_floats >= 2:
+                        pairs.append((mp, pp, p_vc, stride))
+                        matched = True
+                        break
+            if matched:
+                break
 
     # 2. 본 데이터가 JSON에 없는 경우 Map.buf와 Position.buf로부터 역추정
     if not bones_data and pairs:
         all_l_pts = []
         all_r_pts = []
 
-        for mp, pp, map_v_count in pairs:
+        for mp, pp, map_v_count, pos_stride in pairs:
             with open(mp, 'rb') as f:
                 map_data = f.read()
             with open(pp, 'rb') as f:
@@ -242,7 +270,7 @@ def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
                 vals = struct.unpack_from(fmt_str, map_data, i * stride_bytes)
                 wl = vals[0]
                 wr = vals[1] if n_floats >= 3 else 0.0
-                px, py, pz = struct.unpack_from('<3f', pos_data, i * 40)
+                px, py, pz = struct.unpack_from('<3f', pos_data, i * pos_stride)
                 pt = Vector((px, py, pz))
                 if wl > 0.15:
                     all_l_pts.append((pt, wl))
@@ -304,13 +332,13 @@ def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
         recovered_by_slot = [{} for _ in slots]
         all_rigid_verts = {}
 
-        for mp, pp, n in pairs:
+        for mp, pp, n, pos_stride in pairs:
             with open(mp, 'rb') as f:
                 map_data = f.read()
             with open(pp, 'rb') as f:
                 pos_data = f.read()
 
-            buf_positions = [Vector(struct.unpack_from('<3f', pos_data, i * 40)) for i in range(n)]
+            buf_positions = [Vector(struct.unpack_from('<3f', pos_data, i * pos_stride)) for i in range(n)]
             kd = KDTree(n)
             for i, p in enumerate(buf_positions):
                 kd.insert(p, i)

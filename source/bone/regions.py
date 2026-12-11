@@ -3,6 +3,7 @@
 import bpy
 import numpy as np
 
+from ..core import get_bone_plugin
 from ..rigid.data import get_rigid_data
 from ..utils import world_vertex_positions
 from .data import get_bone_data, get_bone_item
@@ -19,6 +20,21 @@ class PhysicsRegions:
         self.positions = {}
         self.bone_keys = {}
         self.rigid_by_object = {}
+
+        morph_registered_by_obj = {}
+        morph_columns = set()
+        for column, name in enumerate(names):
+            item = get_bone_item(props, name)
+            plugin = get_bone_plugin(getattr(item, "bone_type", "MORPH")) if item is not None else None
+            by_object = get_bone_data(getattr(item, "region_owner", item))
+            if not any(by_object.values()):
+                continue
+            if plugin is not None and plugin.is_morph_shell:
+                morph_columns.add(column)
+                for obj_name, indices in by_object.items():
+                    if indices:
+                        morph_registered_by_obj.setdefault(obj_name, set()).update(indices)
+
         for column, name in enumerate(names):
             item = get_bone_item(props, name)
             # A subchain may share its owner's registered region with neighboring chains.
@@ -26,7 +42,10 @@ class PhysicsRegions:
             if not any(by_object.values()):
                 continue
             keys = self.bone_keys.setdefault(name, {})
-            for obj_name, indices in by_object.items():
+            # Morph shells share cross-bone bridge and rigid-armor barrier weights across
+            # vertices already registered to any morph bone, without expanding outside them.
+            source_by_obj = morph_registered_by_obj if column in morph_columns else by_object
+            for obj_name, indices in source_by_obj.items():
                 obj = bpy.data.objects.get(obj_name)
                 if obj is not None and obj.type == "MESH":
                     positions = self.position_keys(obj)

@@ -9,9 +9,9 @@ the head, neck, shoulders, chest, and back during motion.
 import numpy as np
 
 MAX_COLLIDERS = 12
-REST_CLEARANCE = 0.008
+REST_CLEARANCE = 0.018
 MIN_RADIUS = 0.025
-MAX_RADIUS = 0.22
+MAX_RADIUS = 0.135
 LIVE_COL_MAGIC_INLINE = 0x434F4C31  # "COL1": appended to master Track buffer
 LIVE_COL_MAGIC_BODY = 0x434F4C32    # "COL2": standalone collider-only Track buffer
 
@@ -161,9 +161,15 @@ def fit_colliders_from_points(body_pts, hair_samples, hair_roots, max_colliders=
     xy_center = hair_roots[:, :2].mean(axis=0)
 
     # Filter to core head/neck/shoulder/torso envelope around the hair chains
-    # (excludes distant legs, wings, weapons, or floating props).
-    horiz_dist = np.linalg.norm(body_pts[:, :2] - xy_center[None, :], axis=1)
-    keep = (body_pts[:, 2] >= z_min) & (body_pts[:, 2] <= z_max) & (horiz_dist <= 0.34)
+    # (excludes swinging arms, hands, loose skirts, weapons, or floating props).
+    xy_diff = body_pts[:, :2] - xy_center[None, :]
+    horiz_dist = np.linalg.norm(xy_diff, axis=1)
+    keep = (
+        (body_pts[:, 2] >= z_min)
+        & (body_pts[:, 2] <= z_max)
+        & (np.abs(xy_diff[:, 0]) <= 0.20)
+        & (horiz_dist <= 0.26)
+    )
     pts = body_pts[keep]
     if len(pts) < 12:
         return _append_minimal_core_colliders([], body_pts, hair_samples, hair_roots, max_colliders)
@@ -216,11 +222,15 @@ def fit_colliders_from_points(body_pts, hair_samples, hair_roots, max_colliders=
             continue
         x_span = float(band[:, 0].max() - band[:, 0].min())
         # Upper 2 bands: head/neck single centered sphere.
-        # Lower bands: if wide (shoulders/chest), split into left/center/right for tight contour.
-        if b >= 2 and x_span > 0.18:
+        # Band 2 (shoulders/upper chest): split into left/center/right for tight contour.
+        # Lower bands (b >= 3, mid torso / waist): restrict to core torso width to avoid swinging arms/skirts.
+        if b == 2 and x_span > 0.18:
             add_sphere(band[band[:, 0] < x_mid - 0.035])
             add_sphere(band[np.abs(band[:, 0] - x_mid) <= 0.085])
             add_sphere(band[band[:, 0] > x_mid + 0.035])
+        elif b >= 3:
+            core_band = band[np.abs(band[:, 0] - x_mid) <= 0.14]
+            add_sphere(core_band if len(core_band) >= 8 else band)
         else:
             add_sphere(band)
 
@@ -259,12 +269,32 @@ def fit_hair_colliders(context, props, world_chains, max_colliders=MAX_COLLIDERS
     return fit_colliders_from_points(body_pts, hair_samples, hair_roots, max_colliders=max_colliders)
 
 
-def bind_colliders_to_buffers(colliders, world_chains, buffer_records):
-    """Bind each fitted collision sphere to an antipodal vertex pair (vA, vB) in a live mod buffer.
+def _load_dominant_bones(blend_file, n_verts):
+    """Read (dominant_bone_index, max_weight) per vertex from a 32-byte Blend.buf."""
+    if not blend_file:
+        return None, None
+    try:
+        skin = np.fromfile(blend_file, dtype="<f4")
+    except OSError:
+        return None, None
+    if skin.size != n_verts * 8:
+        return None, None
+    skin = skin.reshape(-1, 8)
+    weights = skin[:, :4]
+    lane = weights.argmax(axis=1)
+    rows = np.arange(n_verts)
+    dom_w = weights[rows, lane]
+    dom_bone = skin[:, 4:].copy().view("<u4")[rows, lane]
+    return dom_bone, dom_w
 
-    Works uniformly for both single-buffer mods (body + hair in one vb0) and split-buffer mods
-    (hair in one vb0, body/head in separate vb0s). Any collider that cannot be cleanly bound
-    to a live buffer vertex pair is omitted so HLSL falls back to its rest-pose ChainFrames sphere.
+
+def bind_colliders_to_buffers(colliders, world_chains, buffer_records):
+    """Bind each fitted collision sphere to a same-bone antipodal vertex pair (vA, vB).
+
+    When a buffer provides its Blend.buf, strictly pairs vertices sharing the same rigid
+    skinning bone (avoiding cross-part pairs such as torso + arm or torso + skirt).
+    Any collider that cannot be cleanly bound is omitted so HLSL falls back to its
+    rest-pose ChainFrames sphere.
 
     Returns: dict[buf_idx, list[(slot_ci, vA, vB, radius_in_buf_units)]]
     """
@@ -279,7 +309,10 @@ def bind_colliders_to_buffers(colliders, world_chains, buffer_records):
         if len(pts) < 2 or not np.any(mask):
             continue
         elig_idx = np.flatnonzero(mask)
-        prepared.append((rec["idx"], pts[elig_idx], elig_idx, float(rec.get("buf_scale", 1.0))))
+        dom_bone, dom_w = _load_dominant_bones(rec.get("blend_file"), len(pts))
+        sub_bone = dom_bone[elig_idx] if dom_bone is not None else None
+        sub_w = dom_w[elig_idx] if dom_w is not None else None
+        prepared.append((rec["idx"], pts[elig_idx], elig_idx, float(rec.get("buf_scale", 1.0)), sub_bone, sub_w))
 
     if not prepared:
         return {}
@@ -292,45 +325,62 @@ def bind_colliders_to_buffers(colliders, world_chains, buffer_records):
         max_mid_err = max(0.05, rad * 0.65)
         max_span = rad * 2.4 + 0.08
 
-        best = None  # (mid_err, buf_idx, vA, vB, safe_r_buf)
-        for buf_idx, pts, orig_idx, buf_scale in prepared:
+        best = None  # (tier, mid_err, buf_idx, vA, vB, safe_r_buf)
+        for buf_idx, pts, orig_idx, buf_scale, sub_bone, sub_w in prepared:
             dists = np.linalg.norm(pts - center[None, :], axis=1)
             local = np.flatnonzero(dists <= search_r)
             if len(local) < 2:
                 continue
-            if len(local) > 64:
-                # Prefer surface vertices close to the sphere radius plus nearest interior points.
+            if len(local) > 96:
                 order = np.argsort(np.abs(dists[local] - rad))
-                local = local[order[:64]]
+                local = local[order[:96]]
 
             sub_pts = pts[local]
-            # All pairwise midpoints (K <= 64 -> <= 4096 pairs, < 0.1ms).
             mids = 0.5 * (sub_pts[:, None, :] + sub_pts[None, :, :])
             spans = np.linalg.norm(sub_pts[:, None, :] - sub_pts[None, :, :], axis=2)
-            errs = np.linalg.norm(mids - center[None, None, :], axis=2)
-            errs[spans > max_span] = 1e9
+            base_errs = np.linalg.norm(mids - center[None, None, :], axis=2)
+            base_errs[spans > max_span] = 1e9
 
-            flat_best = int(np.argmin(errs))
-            a_i, b_i = divmod(flat_best, len(local))
-            mid_err = float(errs[a_i, b_i])
-            if mid_err > max_mid_err:
-                continue
+            if sub_bone is not None and sub_w is not None:
+                loc_b = sub_bone[local]
+                loc_w = sub_w[local]
+                same_bone = (loc_b[:, None] == loc_b[None, :])
+                # Tier 0: both vertices rigidly weighted (>=0.95) to the exact same bone.
+                # Tier 1: both vertices share the same dominant bone (>=0.60).
+                tier_masks = (
+                    same_bone & (loc_w[:, None] >= 0.95) & (loc_w[None, :] >= 0.95),
+                    same_bone & (loc_w[:, None] >= 0.60) & (loc_w[None, :] >= 0.60),
+                )
+            else:
+                tier_masks = (np.ones_like(base_errs, dtype=bool),)
 
-            midpoint = mids[a_i, b_i]
-            safe_r = rad
-            if len(hair_samples) > 0:
-                min_h = float(np.min(np.linalg.norm(hair_samples - midpoint[None, :], axis=1)))
-                safe_r = min(rad, min_h - REST_CLEARANCE)
-            if safe_r < MIN_RADIUS:
-                continue
+            for tier, pair_ok in enumerate(tier_masks):
+                if not np.any(pair_ok):
+                    continue
+                errs = np.where(pair_ok, base_errs, 1e9)
+                flat_best = int(np.argmin(errs))
+                a_i, b_i = divmod(flat_best, len(local))
+                mid_err = float(errs[a_i, b_i])
+                if mid_err > max_mid_err:
+                    continue
 
-            if best is None or mid_err < best[0]:
+                midpoint = mids[a_i, b_i]
+                safe_r = rad
+                if len(hair_samples) > 0:
+                    min_h = float(np.min(np.linalg.norm(hair_samples - midpoint[None, :], axis=1)))
+                    safe_r = min(rad, min_h - REST_CLEARANCE)
+                if safe_r < MIN_RADIUS:
+                    continue
+
                 vA = int(orig_idx[local[a_i]])
                 vB = int(orig_idx[local[b_i]])
-                best = (mid_err, buf_idx, vA, vB, safe_r * buf_scale)
+                cand = (tier, mid_err, buf_idx, vA, vB, float(safe_r * buf_scale))
+                if best is None or (cand[0], cand[1]) < (best[0], best[1]):
+                    best = cand
+                break
 
         if best is not None:
-            _, buf_idx, vA, vB, safe_r_buf = best
-            bindings.setdefault(buf_idx, []).append((ci, vA, vB, float(safe_r_buf)))
+            _, _, buf_idx, vA, vB, safe_r_buf = best
+            bindings.setdefault(buf_idx, []).append((ci, vA, vB, safe_r_buf))
 
     return bindings

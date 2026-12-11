@@ -35,25 +35,27 @@ def _get_addon_version():
     return "1.0.1"
 
 
-def _read_buf_positions_np(buf_path):
-    """Position.buf (stride 40)의 위치(xyz)만 (n, 3) float64 numpy 배열로 빠르게 읽습니다."""
+def _read_buf_positions_np(buf_path, stride=40):
+    """Position.buf (stride 40 또는 56)의 위치(xyz)만 (n, 3) float64 numpy 배열로 빠르게 읽습니다."""
+    floats_per_vert = max(10, int(stride) // 4)
     data = np.fromfile(buf_path, dtype='<f4')
-    n = len(data) // 10
-    return data[:n * 10].reshape(n, 10)[:, :3].astype(np.float64)
+    n = len(data) // floats_per_vert
+    return data[:n * floats_per_vert].reshape(n, floats_per_vert)[:, :3].astype(np.float64)
 
 
-def _read_buf_positions_and_normals_np(buf_path):
-    """Position.buf (stride 40)의 위치(xyz)와 법선(normal)을 각각 (n, 3) float64 numpy 배열로 읽습니다."""
+def _read_buf_positions_and_normals_np(buf_path, stride=40):
+    """Position.buf (stride 40 또는 56)의 위치(xyz)와 법선(normal)을 각각 (n, 3) float64 numpy 배열로 읽습니다."""
+    floats_per_vert = max(10, int(stride) // 4)
     data = np.fromfile(buf_path, dtype='<f4')
-    n = len(data) // 10
-    reshaped = data[:n * 10].reshape(n, 10)
+    n = len(data) // floats_per_vert
+    reshaped = data[:n * floats_per_vert].reshape(n, floats_per_vert)
     pos = reshaped[:, :3].astype(np.float64)
     norm = reshaped[:, 3:6].astype(np.float64)
     return pos, norm
 
 
-def _read_buf_positions(buf_path):
-    return [Vector(p) for p in _read_buf_positions_np(buf_path).tolist()]
+def _read_buf_positions(buf_path, stride=40):
+    return [Vector(p) for p in _read_buf_positions_np(buf_path, stride=stride).tolist()]
 
 
 def _find_best_transform_for_object(kd_buf, sample_obj, obj):

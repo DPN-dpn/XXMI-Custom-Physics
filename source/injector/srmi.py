@@ -16,15 +16,17 @@ from .shared_runtime import (
     available,
     chain_frames_resource,
     chain_motion_dispatch,
+    enabled,
     morph_frames_resource,
     rest_positions,
     rounded_bone_configs,
     run_shader,
     shader_resources,
+    toggle_key_section,
 )
 
 
-def export_vertex_physics_config_srmi(export_dir, idx, vertex_count, props, peak_weight=1.0, root_indices=None, rest_roots=None, rest_tips=None, chain_counts=None):
+def export_vertex_physics_config_srmi(export_dir, idx, vertex_count, props, peak_weight=1.0, root_indices=None, rest_roots=None, rest_tips=None, chain_counts=None, vertex_stride=40):
     """
     SRMI 물리 설정을 저장하거나 런타임 모션 및 변형 셰이더를 생성합니다.
     """
@@ -116,15 +118,18 @@ def export_vertex_physics_config_srmi(export_dir, idx, vertex_count, props, peak
     vertex_dispatch_hlsl = "\n".join(vertex_dispatch_lines)
     default_vertex_call = plugins_by_id[0].shader_vertex_call if 0 in plugins_by_id else "ApplyDisp_Bust(b, w, v_pos)"
 
+    stride_define = "#define XXMI_VERTEX_STRIDE_56 1\n" if vertex_stride == 56 else ""
+    extra_vertex_field = "\n    float4 tangent1;" if vertex_stride == 56 else ""
+
     hlsl_code = f"""// ============================================================================
 // XXMI Custom Physics - SRMI Compute Shader (Modular Plugin Architecture)
 #define XXMI_WORLD_CHAIN_FOLLOW 1
 #define XXMI_SRMI_DRAW_FRAME 1
-// ============================================================================
+{stride_define}// ============================================================================
 struct Vertex {{
     float3 position;
     float3 normal;
-    float4 tangent;
+    float4 tangent;{extra_vertex_field}
 }};
 
 Texture1D<float4> IniParams : register(t120);
@@ -306,7 +311,7 @@ void main(uint3 threadID : SV_DispatchThreadID) {{
     return motion, deform
 
 
-def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_bones=1, *, has_morph_frames=False, has_chain_frames=False, skinning_bindings=None, body_collider_entries=None):
+def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_bones=1, *, has_morph_frames=False, has_chain_frames=False, skinning_bindings=None, body_collider_entries=None, buffer_strides=None):
     """
     SRMI .ini 파일에 커스텀 물리 셰이더 및 리소스 주입 (N-Bone 지원)
     """
@@ -330,6 +335,10 @@ def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_b
     else:
         master_entry = next((e for e in breast_entries if e[0] == master_idx), breast_entries[0])
 
+    buffer_strides = buffer_strides or {}
+    master_stride = int(buffer_strides.get(master_idx, 40))
+    master_stage_suffix = "56" if master_stride == 56 else ""
+
     master_buf_filename = master_entry[2]
     master_draw_sec = master_entry[8].strip().lower()
 
@@ -351,7 +360,9 @@ def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_b
     out_lines = []
     current_sec = None
     motion_injected = False
-    physics_guard = f"{available('SRMI')} && $xxmi_phys_enable == 1"
+    has_constants_sec = False
+    has_present_sec = False
+    physics_guard = f"{available('SRMI')} && {enabled('SRMI')}"
 
     for line in clean_lines:
         l_strip = line.strip()
@@ -361,6 +372,17 @@ def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_b
             current_sec = l_strip[1:-1].strip()
             motion_injected = False
             out_lines.append(line)
+            sec_low = current_sec.lower()
+            if sec_low == "constants" and not has_constants_sec:
+                out_lines.append("; [XXMI-PHYSICS-MOTION-START]\n")
+                out_lines.append("global $xxmi_phys_active = 0\n")
+                out_lines.append("; [XXMI-PHYSICS-MOTION-END]\n")
+                has_constants_sec = True
+            elif sec_low == "present" and not has_present_sec:
+                out_lines.append("; [XXMI-PHYSICS-MOTION-START]\n")
+                out_lines.append("post $xxmi_phys_active = 0\n")
+                out_lines.append("; [XXMI-PHYSICS-MOTION-END]\n")
+                has_present_sec = True
             continue
 
         replacement = skinning_override_lines(skinning_bindings, (current_sec or "").lower(), line, physics_guard)
@@ -378,6 +400,7 @@ def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_b
 
                 out_lines.append(f"{indent}; [XXMI-PHYSICS-VB-START]\n")
                 out_lines.append(f"{indent}; [XXMI-PHYSICS-ORIG] {l_strip}\n")
+                out_lines.append(f"{indent}$xxmi_phys_active = 1\n")
                 out_lines.append(f"{indent}if {physics_guard}\n")
                 out_lines.append(f"{indent}    run = CommandListPhysics_{idx}\n")
                 out_lines.append(f"{indent}    Resource\\SRMI\\PositionBuffer = ref ResourcePhysicsAnimated_{idx}\n")
@@ -392,6 +415,7 @@ def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_b
             if ll.startswith("drawindexed") or ll.startswith("draw "):
                 indent = line[:len(line) - len(line.lstrip())]
                 out_lines.append(f"{indent}; [XXMI-PHYSICS-MOTION-START]\n")
+                out_lines.append(f"{indent}$xxmi_phys_active = 1\n")
                 out_lines.append(f"{indent}if {physics_guard}\n")
                 out_lines.append(f"{indent}    ResourceLiveMesh_{master_idx} = copy vb0\n")
                 if has_chain_frames:
@@ -424,36 +448,14 @@ def inject_physics_srmi(ini_path, matched_buffers, props, master_idx=None, num_b
     if clean_lines and clean_lines[-1].strip():
         footer = "\n" + footer
 
-    footer += f"""[Constants]
-global persist $xxmi_phys_enable = 1
-
-[KeyXXMIPhysToggle]
-Key = {toggle_key}
-type = cycle
-$xxmi_phys_enable = 1, 0
-run = CommandListXXMIPhysNotify
-
-[CommandListXXMIPhysNotify]
-; The key command list reads the value before the cycle.
-if $xxmi_phys_enable == 0
-    pre Resource\\ShaderFixes\\help.ini\\Notification = ResourceXXMIPhysOn
-else
-    pre Resource\\ShaderFixes\\help.ini\\Notification = ResourceXXMIPhysOff
-endif
-pre run = CustomShader\\ShaderFixes\\help.ini\\FormatText
-pre $\\ShaderFixes\\help.ini\\notification_timeout = time + 1.0
-
-[ResourceXXMIPhysOn]
-type = Buffer
-data = "Custom Physics: ON"
-
-[ResourceXXMIPhysOff]
-type = Buffer
-data = "Custom Physics: OFF"
-
-{shader_resources(f"ResourcePhysicsTrack_{master_idx}", f"CustomPhysicsTrack_{master_idx}")}[ResourceLiveMesh_{master_idx}]
+    if not has_constants_sec:
+        footer += "[Constants]\nglobal $xxmi_phys_active = 0\n\n"
+    if not has_present_sec:
+        footer += "[Present]\npost $xxmi_phys_active = 0\n\n"
+    footer += toggle_key_section("SRMI", toggle_key)
+    footer += f"""{shader_resources(f"ResourcePhysicsTrack_{master_idx}", f"CustomPhysicsTrack_{master_idx}")}[ResourceLiveMesh_{master_idx}]
 type = StructuredBuffer
-stride = 40
+stride = {master_stride}
 filename = {master_buf_filename}
 
 [ResourcePhysicsState_{master_idx}]
@@ -467,6 +469,8 @@ filename = CustomPhysics/CustomPhysicsState_{master_idx}.buf
     for entry in breast_entries:
         idx, res_name, buf_filename, v_count, has_breast = entry[:5]
         orig_cs_res = f"{res_name}CS"
+        buf_stride = int(buffer_strides.get(idx, 40))
+        deform_stage_suffix = "56" if buf_stride == 56 else ""
 
         if idx == master_idx:
             footer += f"""[CommandListPhysics_{idx}]
@@ -478,11 +482,11 @@ cs-t53 = ref ResourcePhysicsMap_{idx}
 cs-u5 = ResourcePhysicsAnimated_{idx}
 cs-u6 = ResourcePhysicsState_{master_idx}
 cs-t55 = ref ResourcePhysicsConfig_{idx}
-{actor_tracking_ini("SRMI", master_idx)}
+{actor_tracking_ini("SRMI", master_idx, stage=f"Track{master_stage_suffix}")}
 {f"cs-t58 = ref ResourcePhysicsChainFrames_{idx}" if has_chain_frames else "cs-t58 = null"}
-{run_shader("SRMI", "Motion")}
+{run_shader("SRMI", f"Motion{master_stage_suffix}")}
 {f"cs-t57 = ref ResourcePhysicsMorphFrames_{idx}" if has_morph_frames else "cs-t57 = null"}
-{run_shader("SRMI", "Deform")}
+{run_shader("SRMI", f"Deform{deform_stage_suffix}")}
 cs-t58 = null
 cs-t57 = null
 cs-t55 = null
@@ -504,7 +508,7 @@ cs-u6 = ResourcePhysicsState_{master_idx}
 cs-t55 = ref ResourcePhysicsConfig_{idx}
 {f"cs-t58 = ref ResourcePhysicsChainFrames_{idx}" if has_chain_frames else "cs-t58 = null"}
 {f"cs-t57 = ref ResourcePhysicsMorphFrames_{idx}" if has_morph_frames else "cs-t57 = null"}
-{run_shader("SRMI", "Deform")}
+{run_shader("SRMI", f"Deform{deform_stage_suffix}")}
 cs-t58 = null
 cs-t57 = null
 cs-t55 = null
@@ -516,7 +520,7 @@ cs-t53 = null
 """
         footer += f"""{shader_resources(f"ResourcePhysicsConfig_{idx}", f"CustomPhysicsConfig_{idx}")}{morph_frames_resource(idx) if has_morph_frames else ""}{chain_frames_resource(idx) if has_chain_frames else ""}[ResourcePhysicsAnimated_{idx}]
 type = RWStructuredBuffer
-stride = 40
+stride = {buf_stride}
 filename = {buf_filename}
 
 [ResourcePhysicsMap_{idx}]
@@ -527,13 +531,15 @@ filename = CustomPhysics/CustomPhysicsMap_{idx}.buf
 """
 
     for b_idx, b_fname, _ in injected_body_cols:
+        b_stride = int(buffer_strides.get(b_idx, 40))
+        b_track_stage = "Track56" if b_stride == 56 else "Track"
         footer += f"""[CommandListPhysicsBodyCol_{b_idx}]
 cs-t50 = ref ResourceLiveBody_{b_idx}
 cs-t55 = ref ResourcePhysicsConfig_{master_idx}
 cs-t56 = ref ResourcePhysicsColTrack_{b_idx}
 cs-cb13 = ref vs-cb1
 cs-u6 = ResourcePhysicsState_{master_idx}
-{run_shader("SRMI", "Track")}
+{run_shader("SRMI", b_track_stage)}
 cs-cb13 = null
 cs-t56 = null
 cs-t55 = null
@@ -542,7 +548,7 @@ cs-t50 = null
 
 {shader_resources(f"ResourcePhysicsColTrack_{b_idx}", f"CustomPhysicsColTrack_{b_idx}")}[ResourceLiveBody_{b_idx}]
 type = StructuredBuffer
-stride = 40
+stride = {b_stride}
 filename = {b_fname}
 
 """

@@ -634,7 +634,7 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
     float omegaBase = clamp(authoredOmega * 1.60, 4.5, 18.0);
     float dampRatio = clamp(dampParam * 0.95, 0.45, 1.35);
     // Keep running wind-stream strength independent of damping so raising hair_drag only calms motion.
-    float runAeroBase = 0.45;
+    float runAeroBase = 0.78;
     float fallDragCoeff = clamp(dampParam * 0.90, 0.22, 1.8);
     float rootSeed = dot(ChainFrames[base].xyz, float3(7.3, 5.1, 3.7));
     float invTotalLen = 1.0 / max(totalLen, 1e-5);
@@ -713,21 +713,30 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
             float share = segLen * invTotalLen;
             restPosAcc += wAxis * segLen;
 
+            float3 vAir = vRootWorld * min(inertiaScale, 1.5) + V[j + 1] * 0.35;
+            float airSpeed = length(vAir);
+            float runStreamMask = smoothstep(1.2, 5.0, airSpeed);
+
             float3 localRest = wAxis;
             float3 targetDir = wAxis;
+            float3 coneRef = wAxis;
             if (j > 0) {
                 float4 parentDelta = StrandFromToQuat(worldRest[j - 1].xyz, prevSegDir);
                 localRest = StrandRotateVec(wAxis, parentDelta);
-                targetDir = normalize(lerp(localRest, wAxis, 0.35));
+                float liftFactor = saturate(1.0 - max(0.0, dot(prevSegDir, -worldUp)));
+                float streamRelax = saturate(max(runStreamMask * 0.80, liftFactor * 0.55));
+                float3 naturalFollow = normalize(lerp(localRest, prevSegDir, streamRelax));
+                targetDir = normalize(lerp(naturalFollow, wAxis, 0.35 * (1.0 - 0.65 * streamRelax)));
+                coneRef = naturalFollow;
             }
 
             float3 P_old = P[j + 1];
             float3 P_local = P[j] + targetDir * segLen;
-            float globalBlend = lerp(0.36, 0.05, u);
+            float globalBlend = lerp(0.36, 0.05, u) * (1.0 - 0.65 * runStreamMask);
             float3 P_target = lerp(P_local, restPosAcc, globalBlend);
 
-            float omega = clamp(omegaBase * (1.20 - 0.60 * u), 2.4, 18.0);
-            float kSpring = omega * omega;
+            float omega = clamp(omegaBase * (1.15 - 0.35 * u), 3.2, 18.0);
+            float kSpring = omega * omega * (1.0 - 0.55 * runStreamMask * (0.30 + 0.70 * u));
             float cDamp = 2.0 * omega * dampRatio;
 
             float3 toTarget = P_target - P_old;
@@ -762,8 +771,8 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
             // Quiet down mild curved-running accelerations while keeping full sharp-turn & brake inertia.
             float aMag = length(aRootWorld);
             float aMask = smoothstep(1.8, 7.5, aMag);
-            float3 fInertia = -aRootWorld * (aMask * inertiaScale * 0.65 * (0.30 + 0.70 * u));
-            float3 fGravity = -worldUp * (gravityAccel * (0.35 + 0.65 * u));
+            float3 fInertia = -aRootWorld * (aMask * inertiaScale * 0.45 * (0.30 + 0.70 * u));
+            float3 fGravity = -worldUp * (gravityAccel * (0.35 + 0.65 * u) * (1.0 - 0.50 * runStreamMask));
 
             // Natural horizontal centrifugal flare only on genuine sharp turns (smooth ramp 2.5..9 rad/s).
             float3 fCentrifugal = float3(0.0, 0.0, 0.0);
@@ -776,13 +785,11 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
                 float3 fallbackPerp = restPosAcc - spinAxis * dot(restPosAcc, spinAxis);
                 float fbLen = length(fallbackPerp);
                 float3 outDir = (rLen > 0.02) ? (rPerp / rLen) : ((fbLen > 1e-4) ? (fallbackPerp / fbLen) : float3(0.0, 0.0, 0.0));
-                float centMag = min(spinSpeed * spinSpeed * max(rLen, 0.16) * 0.75, 9.0) * spinMask * inertiaScale * (0.25 + 0.75 * u);
+                float centMag = min(spinSpeed * spinSpeed * max(rLen, 0.16) * 0.45, 5.5) * spinMask * inertiaScale * (0.25 + 0.75 * u);
                 fCentrifugal = outDir * centMag;
             }
 
             // Aerodynamic drag against still world air (driven by inertiaScale; damping controlled by dampRatio/fallDragCoeff).
-            float3 vAir = vRootWorld * min(inertiaScale, 1.5) + V[j + 1] * 0.35;
-            float airSpeed = length(vAir);
             float dragFactor = (0.55 + 0.16 * airSpeed) * (0.25 + 0.75 * u) * runAeroBase;
             float3 fAero = -vAir * dragFactor;
 
@@ -809,7 +816,7 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
                     float3 turbDir = float3(sin(tTurb), cos(tTurb * 1.27 + 0.7) * 0.45, sin(tTurb * 0.83 + 1.9));
                     float3 airDir = vAir / max(airSpeed, 1e-5);
                     turbDir -= airDir * dot(turbDir, airDir);
-                    fWind += turbDir * (turbMask * min(airSpeed, 10.0) * 0.16 * windScale * (0.20 + 0.80 * u));
+                    fWind += turbDir * (turbMask * min(airSpeed, 10.0) * 0.06 * windScale * (0.20 + 0.80 * u));
                 }
             }
 
@@ -832,7 +839,6 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
             float3 diff = pPred - P[j];
             float d = length(diff);
             float3 dir = (d > 1e-6) ? (diff / d) : targetDir;
-            float3 coneRef = (j == 0) ? wAxis : localRest;
             float maxCone = (j == 0)
                 ? clamp(0.72 * swingGain, 0.0, 1.05)
                 : clamp(share * (1.70 + 0.50 * u) * swingGain, 0.0, 0.48);
@@ -862,7 +868,7 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
                 float distM = length(toM);
                 if (distM < sph.w && distM > 1e-6) {
                     float3 nm = toM / distM;
-                    pFinal += nm * (2.0 * (sph.w - distM));
+                    pFinal += nm * (sph.w - distM);
                     float3 pushedM = pFinal - P[j];
                     float pmLen = length(pushedM);
                     if (pmLen > 1e-6) {
@@ -1281,6 +1287,9 @@ void ApplyMorphSwing(inout Vertex v, float4 real, float4 dual)
     v.position = RotateMorphVector(v.position, q) + translation;
     v.normal = RotateMorphVector(v.normal, q);
     v.tangent.xyz = RotateMorphVector(v.tangent.xyz, q);
+#ifdef XXMI_VERTEX_STRIDE_56
+    v.tangent1.xyz = RotateMorphVector(v.tangent1.xyz, q);
+#endif
 }
 
 

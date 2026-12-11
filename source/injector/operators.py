@@ -312,6 +312,7 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                             res_to_filename[s_name.lower()] = parts[1].strip()
 
             matched_in_ini = []
+            buf_strides = {}
             custom_blend_map = {}
             skinning_bindings = {}
             ini_buf_records = {}
@@ -320,18 +321,40 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                 from ..core.hair_colliders import fit_hair_colliders
                 world_colliders = fit_hair_colliders(context, props, world_chains)
 
+            def _resolve_blend_file(b_sec):
+                for ln in ini_sections.get(b_sec, []):
+                    parts = ln.split('=', 1)
+                    if len(parts) != 2:
+                        continue
+                    k = parts[0].strip().lower()
+                    if k in ('vb2', r'resource\srmi\blendbuffer'):
+                        res_ref = parts[1].strip().replace("ref ", "").replace("copy ", "").strip().lower()
+                        bfname = res_to_filename.get(res_ref)
+                        if bfname:
+                            bpath = os.path.join(mod_folder, bfname)
+                            if os.path.isfile(bpath):
+                                return bpath
+                return None
+
             for item in pos_buffers:
-                if len(item) == 7:
+                if len(item) >= 8:
+                    idx, res_name, raw_fname, buf_v_count, norm_path, blend_sec, draw_sec, buf_stride = item[:8]
+                    buf_path = norm_path
+                elif len(item) == 7:
                     idx, res_name, raw_fname, buf_v_count, norm_path, blend_sec, draw_sec = item
                     buf_path = norm_path
+                    buf_stride = 40
                 else:
                     idx, res_name, raw_fname, blend_sec, draw_sec = item
                     buf_path = os.path.join(mod_folder, raw_fname)
+                    buf_stride = 40
+                buf_strides[idx] = buf_stride
+                orig_blend_file = _resolve_blend_file(blend_sec)
 
                 if not os.path.exists(buf_path):
                     continue
 
-                buf_np, buf_norm = _read_buf_positions_and_normals_np(buf_path)
+                buf_np, buf_norm = _read_buf_positions_and_normals_np(buf_path, stride=buf_stride)
                 n_buf = len(buf_np)
                 if n_buf == 0:
                     continue
@@ -365,6 +388,7 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                         "buf_to_world_mat": None,
                         "world_to_buf_mat": None,
                         "eligible_mask": None,
+                        "blend_file": orig_blend_file,
                         "has_physics": False,
                     }
                     matched_in_ini.append((idx, res_name, raw_fname, n_buf, False, 0, 0, blend_sec, draw_sec))
@@ -802,7 +826,7 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                     # Non-physics vertices retain the original weights in the ON buffer.
                     bound_skins = {stem for (section, _, _), (_, stem, _) in skinning_bindings.items()
                                    if section == blend_sec.lower() and stem.startswith(f"CustomPhysicsNativeSkin_{idx}_")}
-                    blend_file = None
+                    blend_file = orig_blend_file
                     if len(bound_skins) == 1:
                         blend_file = os.path.join(custom_physics_dir, next(iter(bound_skins)) + ".buf")
                     export_actor_anchors(custom_physics_dir, idx, buf_np[:, :3], eligible_anchors, head_eligible, blend_file)
@@ -863,6 +887,7 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                     "buf_to_world_mat": buf_to_world_mat,
                     "world_to_buf_mat": world_to_buf_mat,
                     "eligible_mask": col_elig_mask,
+                    "blend_file": orig_blend_file,
                     "has_physics": has_physics,
                     "has_chain": has_chain_in_buf,
                 }
@@ -908,6 +933,7 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                             "buf_in_world": b_world,
                             "eligible_mask": b_mask,
                             "buf_scale": b_scale,
+                            "blend_file": rec.get("blend_file"),
                         })
 
                     col_bindings = bind_colliders_to_buffers(world_colliders, world_chains, col_buf_records)
@@ -922,8 +948,20 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                             body_collider_entries.append((b_idx, b_rec["raw_fname"], b_rec["draw_sec"]))
 
                 if effective_game == 'SRMI':
-                    inject_physics_srmi(ini_path, matched_in_ini, props, master_idx, num_bones, has_morph_frames=bool(world_morph_frames), has_chain_frames=bool(world_chains), skinning_bindings=skinning_bindings, body_collider_entries=body_collider_entries)
+                    inject_physics_srmi(ini_path, matched_in_ini, props, master_idx, num_bones, has_morph_frames=bool(world_morph_frames), has_chain_frames=bool(world_chains), skinning_bindings=skinning_bindings, body_collider_entries=body_collider_entries, buffer_strides=buf_strides)
                 else:
+                    unsupported_zzmi = [
+                        (e[2], buf_strides.get(e[0], 40))
+                        for e in matched_in_ini
+                        if e[4] and buf_strides.get(e[0], 40) != 40
+                    ]
+                    if unsupported_zzmi:
+                        fname_u, stride_u = unsupported_zzmi[0]
+                        self.report(
+                            {'ERROR'},
+                            f"ZZMI 모드에서 미지원 Position 버퍼 stride({stride_u}바이트, {fname_u})가 감지되었습니다. 현재 ZZMI 런타임은 stride 40만 지원합니다.",
+                        )
+                        return {'CANCELLED'}
                     inject_physics_zzmi(ini_path, matched_in_ini, props, master_idx, num_bones, custom_blend_map=custom_blend_map, has_morph_frames=bool(world_morph_frames), has_chain_frames=bool(world_chains), skinning_bindings=skinning_bindings, body_collider_entries=body_collider_entries)
                 total_modified_inis += 1
 

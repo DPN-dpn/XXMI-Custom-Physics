@@ -23,11 +23,13 @@ from .shared_runtime import (
     available,
     chain_frames_resource,
     chain_motion_dispatch,
+    enabled,
     morph_frames_resource,
     rest_positions,
     rounded_bone_configs,
     run_shader,
     shader_resources,
+    toggle_key_section,
 )
 
 def _get_plugin_for_params(params):
@@ -538,7 +540,9 @@ def inject_physics_zzmi(ini_path, matched_buffers, props, master_idx=None, num_b
             seen_body_secs.add(b_sec_low)
 
     runtime_guard = available("ZZMI")
-    physics_guard = f"{runtime_guard} && $xxmi_phys_enable == 1" if use_debug else runtime_guard
+    physics_guard = f"{runtime_guard} && {enabled('ZZMI')}" if use_debug else runtime_guard
+    has_constants_sec = False
+    has_present_sec = False
 
     for line_no, line in enumerate(clean_lines):
         l_strip = line.strip()
@@ -548,6 +552,18 @@ def inject_physics_zzmi(ini_path, matched_buffers, props, master_idx=None, num_b
             current_sec = l_strip[1:-1].strip()
             motion_injected = False
             out_lines.append(line)
+            if use_debug:
+                sec_low = current_sec.lower()
+                if sec_low == "constants" and not has_constants_sec:
+                    out_lines.append("; [XXMI-PHYSICS-MOTION-START]\n")
+                    out_lines.append("global $xxmi_phys_active = 0\n")
+                    out_lines.append("; [XXMI-PHYSICS-MOTION-END]\n")
+                    has_constants_sec = True
+                elif sec_low == "present" and not has_present_sec:
+                    out_lines.append("; [XXMI-PHYSICS-MOTION-START]\n")
+                    out_lines.append("post $xxmi_phys_active = 0\n")
+                    out_lines.append("; [XXMI-PHYSICS-MOTION-END]\n")
+                    has_present_sec = True
             continue
 
         replacement = skinning_override_lines(skinning_bindings, (current_sec or "").lower(), line, physics_guard)
@@ -559,6 +575,8 @@ def inject_physics_zzmi(ini_path, matched_buffers, props, master_idx=None, num_b
         if line_no == motion_insert_idx and not motion_injected:
             indent = line[:len(line) - len(line.lstrip())]
             out_lines.append(f"{indent}; [XXMI-PHYSICS-MOTION-START]\n")
+            if use_debug:
+                out_lines.append(f"{indent}$xxmi_phys_active = 1\n")
             out_lines.append(f"{indent}if {physics_guard}\n")
             out_lines.append(f"{indent}    ResourceLiveMesh_{master_idx} = copy vb0\n")
             out_lines.append(f"{indent}    run = CommandListPhysicsMotion_{master_idx}\n")
@@ -585,6 +603,8 @@ def inject_physics_zzmi(ini_path, matched_buffers, props, master_idx=None, num_b
                 indent = line[:len(line) - len(line.lstrip())]
                 out_lines.append(f"{indent}; [XXMI-PHYSICS-VB-START]\n")
                 out_lines.append(f"{indent}; [XXMI-PHYSICS-ORIG] {l_strip}\n")
+                if use_debug:
+                    out_lines.append(f"{indent}$xxmi_phys_active = 1\n")
                 out_lines.append(f"{indent}if {physics_guard}\n")
                 out_lines.append(f"{indent}    vb2 = {c_res_name}\n")
                 out_lines.append(f"{indent}else\n")
@@ -602,6 +622,8 @@ def inject_physics_zzmi(ini_path, matched_buffers, props, master_idx=None, num_b
                 indent = line[:len(line) - len(line.lstrip())]
                 out_lines.append(f"{indent}; [XXMI-PHYSICS-VB-START]\n")
                 out_lines.append(f"{indent}; [XXMI-PHYSICS-ORIG] {l_strip}\n")
+                if use_debug:
+                    out_lines.append(f"{indent}$xxmi_phys_active = 1\n")
                 out_lines.append(f"{indent}if {physics_guard}\n")
                 out_lines.append(f"{indent}    run = CommandListPhysics_{idx}\n")
                 out_lines.append(f"{indent}    vb0 = ResourcePhysicsAnimated_{idx}\n")
@@ -627,34 +649,11 @@ filename = {c_rel_file}
 """
 
     if use_debug:
-        footer += f"""[Constants]
-global persist $xxmi_phys_enable = 1
-
-[KeyXXMIPhysToggle]
-Key = {toggle_key}
-type = cycle
-$xxmi_phys_enable = 1, 0
-run = CommandListXXMIPhysNotify
-
-[CommandListXXMIPhysNotify]
-; The key command list reads the value before the cycle.
-if $xxmi_phys_enable == 0
-    pre Resource\\ShaderFixes\\help.ini\\Notification = ResourceXXMIPhysOn
-else
-    pre Resource\\ShaderFixes\\help.ini\\Notification = ResourceXXMIPhysOff
-endif
-pre run = CustomShader\\ShaderFixes\\help.ini\\FormatText
-pre $\\ShaderFixes\\help.ini\\notification_timeout = time + 1.0
-
-[ResourceXXMIPhysOn]
-type = Buffer
-data = "Custom Physics: ON"
-
-[ResourceXXMIPhysOff]
-type = Buffer
-data = "Custom Physics: OFF"
-
-"""
+        if not has_constants_sec:
+            footer += "[Constants]\nglobal $xxmi_phys_active = 0\n\n"
+        if not has_present_sec:
+            footer += "[Present]\npost $xxmi_phys_active = 0\n\n"
+        footer += toggle_key_section("ZZMI", toggle_key)
 
     # Master Motion Shader & Unified Physics State Buffer
     footer += f"""[CommandListPhysicsMotion_{master_idx}]
