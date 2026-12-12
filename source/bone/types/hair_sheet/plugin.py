@@ -384,6 +384,7 @@ class HairSheetBonePlugin(BoneTypePlugin):
                 head_turn=Vector((roll_rate, 0, yaw_rate)) * (sub_dt * 4),
                 wide=True,
                 colliders=params.get("hair_colliders"),
+                capsules=params.get("body_colliders"),
             )
         return simulate_sheet_ode(
             b_st=b_st, anim_vel=anim_vel, yaw_rate=yaw_rate, roll_rate=roll_rate,

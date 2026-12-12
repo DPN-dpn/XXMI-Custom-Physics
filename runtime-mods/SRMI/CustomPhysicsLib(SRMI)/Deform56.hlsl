@@ -87,10 +87,18 @@ float3 ChainNodeOffset(uint bone, uint node)
 }
 
 
-// 1. 바스트 모핑 본(가슴) 전용 물리 적분: 전후·상하 탄성 및 흉부 호흡
+// 1. 바스트 모핑 본(가슴·장식) 전용 물리 적분: 본 방향 3D 관성 + 전후·상하 탄성 및 흉부 호흡
 void SimulateBust(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b, inout float3 prev_disp, inout float3 spring_vel) {
     float3 anim_vel = raw_vel / (1.0 + length(raw_vel) * 0.5);
     float3 ext_force = -anim_vel * (12.0 * cfg.inertia_scale);
+
+    float3 bone_axis = BONE_REST_TIP(b) - BONE_REST_ROOT(b);
+    float axis_len = length(bone_axis);
+    if (axis_len > 1e-4) {
+        bone_axis /= axis_len;
+        float axial = dot(ext_force, bone_axis);
+        ext_force = (ext_force - bone_axis * axial) + bone_axis * (axial * 0.25);
+    }
 
     if (cfg.idle_scale > 0.001) {
         float breath_t = time * (2.8 * cfg.speed) + float(b) * 0.785398;
@@ -965,6 +973,15 @@ void SimulateHip(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint 
 }
 
 
+void SimulateSkirt(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b, inout float3 prev_disp, inout float3 spring_vel)
+{
+    float3 ext_f = float3(-raw_vel.x, -raw_vel.y * 0.5, -raw_vel.z) * cfg.inertia_scale;
+    float3 f = ext_f - cfg.stiff_k * prev_disp - cfg.damp_c * spring_vel;
+    spring_vel = clamp(spring_vel + f * sub_dt, -8.0, 8.0);
+    prev_disp = clamp(prev_disp + spring_vel * sub_dt, -0.8, 0.8);
+}
+
+
 
 float3 LiveToRestVector(float3 v, float time, uint boneCount)
 {
@@ -1024,6 +1041,10 @@ float3 StabilizeActorDelta(float3 measured, float3 root, float time, float dt, u
 float3 ApplyDisp_Bust(uint b, float w, float3 v_pos) {
     uint base_slot = b * 8;
     float3 disp_1 = PhysState[base_slot + 0].xyz;
+    float4 p0 = BONE_PARAM0(b);
+    float v_scale = (p0.x > 0.0001 || p0.y > 0.0001) ? p0.x : 1.0;
+    float l_scale = (p0.x > 0.0001 || p0.y > 0.0001) ? p0.y : 1.0;
+    disp_1 = float3(disp_1.x * l_scale, disp_1.y, disp_1.z * v_scale);
     return disp_1 * (w * BONE_SCALE(b));
 }
 
@@ -1136,7 +1157,17 @@ float3 ApplyDisp_Hip(uint b, float w, float3 v_pos) {
         max(0.0, raw_disp.y * 0.25) + abs(raw_disp.z) * 0.16 - raw_disp.z * 0.08,
         raw_disp.z
     );
+    float4 p0 = BONE_PARAM0(b);
+    float v_scale = (p0.x > 0.0001 || p0.y > 0.0001) ? p0.x : 1.0;
+    float l_scale = (p0.x > 0.0001 || p0.y > 0.0001) ? p0.y : 1.0;
+    hip_arc = float3(hip_arc.x * l_scale, hip_arc.y, hip_arc.z * v_scale);
     return hip_arc * (w * BONE_SCALE(b));
+}
+
+
+float3 ApplyDisp_Skirt(uint b, float w, float3 v_pos)
+{
+    return PhysState[b * 8].xyz * (BONE_SCALE(b) * w);
 }
 
 
@@ -1147,6 +1178,7 @@ float3 ApplyBoneDisplacement(uint b, float w, float3 v_pos) {
     if (bt == 3) return ApplyDisp_HairSheet(b, w, v_pos);
     if (bt == 4) return ApplyDisp_HairBun(b, w, v_pos);
     if (bt == 5) return ApplyDisp_HairAhoge(b, w, v_pos);
+    if (bt == 6) return ApplyDisp_Skirt(b, w, v_pos);
     return ApplyDisp_Bust(b, w, v_pos);
 }
 
@@ -1233,6 +1265,8 @@ SimulateHairStrand(cfg, raw_vel, time, sub_dt, b, -raw_vel / max(root_speed, 1e-
                         SimulateHairBun(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel);
                     }                     else if (cfg.bone_type == 5) {
                         SimulateHairAhoge(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel, tip_disp, tip_vel, d3, v3, wave_phase);
+                    }                     else if (cfg.bone_type == 6) {
+                        if (HasChainNodeState(b) && ChainSegmentCount(b, NUM_BONES) > 0) { SimulateStrandNodes(cfg, b, chain_velocity, chain_head_turn, time, dt, chain_reset); } else { SimulateSkirt(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel); }
                     }
 
                     prev_root = curr_root;

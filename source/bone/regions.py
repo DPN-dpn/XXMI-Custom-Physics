@@ -45,22 +45,22 @@ class PhysicsRegions:
             # Morph shells share cross-bone bridge and rigid-armor barrier weights across
             # vertices already registered to any morph bone, without expanding outside them.
             source_by_obj = morph_registered_by_obj if column in morph_columns else by_object
+            from ..core import weight_storage
             for obj_name, indices in source_by_obj.items():
                 obj = bpy.data.objects.get(obj_name)
                 if obj is not None and obj.type == "MESH":
                     positions = self.position_keys(obj)
-                    group = obj.vertex_groups.get(f"XXMI_{name}")
-                    if group is None and column < 2:
-                        group = obj.vertex_groups.get(("XXMI_Breast_L", "XXMI_Breast_R")[column])
+                    vg_name = f"XXMI_{name}"
+                    if not weight_storage.has_group(obj, vg_name) and column < 2:
+                        legacy = ("XXMI_Breast_L", "XXMI_Breast_R")[column]
+                        if weight_storage.has_group(obj, legacy):
+                            vg_name = legacy
+                    weights_arr = weight_storage.read_weights(obj, [vg_name])[vg_name]
                     for index in indices:
                         if not 0 <= index < len(positions):
                             continue
                         key = positions[index]
-                        weight = next(
-                            (entry.weight for entry in obj.data.vertices[index].groups
-                             if group is not None and entry.group == group.index),
-                            0.0,
-                        )
+                        weight = float(weights_arr[index])
                         keys[key] = max(weight, keys.get(key, 0.0))
         for item in props.rigid_items:
             for obj_name, indices in get_rigid_data(item).items():

@@ -885,6 +885,7 @@ class XXMI_OT_clear_physics(bpy.types.Operator):
         bone_names = [it.name for it in props.bone_items]
         target_vgs = [f"XXMI_{bn}" for bn in bone_names] + [VG_BREAST_L, VG_BREAST_R, VG_RIGID, "XXMI_Physics"]
 
+        from ..core import weight_storage
         cleared_objs = 0
         for obj in bpy.data.objects:
             if obj.type == 'MESH':
@@ -893,11 +894,18 @@ class XXMI_OT_clear_physics(bpy.types.Operator):
                     if vg.name.startswith("XXMI_") or vg.name in target_vgs:
                         obj.vertex_groups.remove(vg)
                         removed_any = True
+                if weight_storage.has_stored_weights(obj):
+                    weight_storage.clear_stored(obj)
+                    removed_any = True
                 if removed_any:
                     cleared_objs += 1
 
         props.bone_items.clear()
         props.bone_item_index = 0
+        if weight_storage.PARKED in context.scene:
+            del context.scene[weight_storage.PARKED]
+        if weight_storage.EDIT in context.scene:
+            del context.scene[weight_storage.EDIT]
 
         self.report({'INFO'}, f"물리 설정 초기화 완료 ({cleared_objs}개 메쉬 오브젝트 가중치 제거됨).")
         return {'FINISHED'}
@@ -905,6 +913,46 @@ class XXMI_OT_clear_physics(bpy.types.Operator):
 
 # 별칭 클래스
 XXMI_OT_clear_breast_physics = XXMI_OT_clear_physics
+
+
+class XXMI_OT_root_anchor_from_selection(bpy.types.Operator):
+    bl_idname = "object.xxmi_root_anchor_from_selection"
+    bl_label = "선택한 3개 정점을 기준점으로 지정"
+    bl_description = "편집 모드에서 선택한 비-물리 정점 3개를 이 본의 수동 뿌리 기준 삼각형으로 저장합니다"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        props = getattr(context.scene, "xxmi_custom_physics_props", None)
+        return bool(
+            context.edit_object
+            and context.edit_object.type == 'MESH'
+            and props
+            and 0 <= props.bone_item_index < len(props.bone_items)
+        )
+
+    def execute(self, context):
+        import bmesh
+
+        obj = context.edit_object
+        bm = bmesh.from_edit_mesh(obj.data)
+        bm.verts.index_update()
+        selected = [v for v in bm.verts if v.select and not v.hide]
+        if len(selected) != 3:
+            self.report({'ERROR'}, "메쉬 편집 모드에서 비-물리 정점 정확히 3개를 선택해주세요.")
+            return {'CANCELLED'}
+        p0, p1, p2 = (obj.matrix_world @ v.co for v in selected)
+        if ((p1 - p0).cross(p2 - p0)).length < 1e-7:
+            self.report({'ERROR'}, "일직선이 아닌 삼각형을 이루는 정점 3개를 선택해주세요.")
+            return {'CANCELLED'}
+
+        props = context.scene.xxmi_custom_physics_props
+        item = props.bone_items[props.bone_item_index]
+        item.root_anchor_mesh = obj
+        item.root_anchor_vertices = [int(v.index) for v in selected]
+        item.root_anchor_mode = 'MANUAL'
+        self.report({'INFO'}, f"'{item.name}' 수동 기준점 등록: {obj.name} ({selected[0].index}, {selected[1].index}, {selected[2].index})")
+        return {'FINISHED'}
 
 
 classes = (
@@ -920,10 +968,27 @@ classes = (
     XXMI_OT_reposition_physics_bones,
     XXMI_OT_rebake_physics_weights,
     XXMI_OT_clear_physics,
+    XXMI_OT_root_anchor_from_selection,
+)
+
+
+_PROTECTED_CLASSES = (
+    XXMI_OT_bone_item_add,
+    XXMI_OT_bone_item_add_split_lr,
+    XXMI_OT_bone_item_remove,
+    XXMI_OT_bone_item_assign,
+    XXMI_OT_bone_item_remove_verts,
+    XXMI_OT_bone_item_subtract_rigid_verts,
+    XXMI_OT_subtract_rigid_from_all_bones,
+    XXMI_OT_copy_bone_weights_to_all,
+    XXMI_OT_rebake_physics_weights,
 )
 
 
 def register():
+    from ..core.weight_storage import protected_execute
+    for cls in _PROTECTED_CLASSES:
+        cls.execute = protected_execute(cls.execute)
     for cls in classes:
         bpy.utils.register_class(cls)
 

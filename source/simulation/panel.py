@@ -9,7 +9,7 @@ class XXMI_PHYS_PT_simulation(bpy.types.Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "XXMI Physics"
-    bl_order = 2
+    bl_order = 3
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw_header(self, context):
@@ -78,7 +78,7 @@ class XXMI_PHYS_PT_simulation(bpy.types.Panel):
                 p_col.prop(target_item, "preserve_native_skinning")
             if len(props.bone_items) > 1:
                 p_col.separator()
-                p_col.operator("object.xxmi_copy_physics_params_to_all", text="동일 종류 본에 현재 설정 복사", icon='COPYDOWN')
+                p_col.operator("object.xxmi_copy_physics_params_to_all", text="본 설정 일괄 복사", icon='COPYDOWN')
         else:
             p_col.label(text="전역 물리 움직임 파라미터:", icon='PREFERENCES')
             p_col.prop(props, "strength")

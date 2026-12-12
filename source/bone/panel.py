@@ -61,6 +61,9 @@ class XXMI_PHYS_PT_bone(bpy.types.Panel):
         col_btns = row.column(align=True)
         col_btns.operator("object.xxmi_bone_item_add", text="", icon='ADD')
         col_btns.operator("object.xxmi_bone_item_remove", text="", icon='REMOVE')
+        col_btns.separator()
+        from .reorder import draw_move_buttons
+        draw_move_buttons(col_btns, props)
 
         # 3. 선택된 본 슬롯 상세 설정
         if 0 <= props.bone_item_index < len(props.bone_items):
@@ -98,6 +101,24 @@ class XXMI_PHYS_PT_bone(bpy.types.Panel):
                 text="강체 정점 자동 제외",
                 icon='SELECT_SUBTRACT'
             )
+
+            # 접이식 고급 설정 (뿌리 기준점 자동/수동 3정점)
+            adv_box = box_item.box()
+            adv_box.prop(
+                props,
+                "show_bone_advanced",
+                emboss=False,
+                icon='TRIA_DOWN' if props.show_bone_advanced else 'TRIA_RIGHT',
+            )
+            if props.show_bone_advanced:
+                adv_box.use_property_split = True
+                adv_box.use_property_decorate = False
+                adv_box.prop(item, "root_anchor_mode")
+                if item.root_anchor_mode == 'MANUAL':
+                    adv_box.operator("object.xxmi_root_anchor_from_selection", icon='VERTEXSEL')
+                    if item.root_anchor_mesh:
+                        v0, v1, v2 = tuple(item.root_anchor_vertices)
+                        adv_box.label(text=f"{item.root_anchor_mesh.name}: {v0}, {v1}, {v2}", icon='MESH_DATA')
         else:
             layout.label(text="등록된 본이 없습니다. 에디트 모드에서 정점 선택 후 [+]를 누르세요.", icon='INFO')
 
@@ -110,8 +131,62 @@ class XXMI_PHYS_PT_bone(bpy.types.Panel):
         col_t.operator("object.xxmi_clear_breast_physics", text="물리 본 & 가중치 전체 초기화", icon='TRASH')
 
 
+class XXMI_PHYS_PT_weight_tools(bpy.types.Panel):
+    """XXMI Custom Physics - 물리 가중치 보호 & 정규화 서브패널"""
+    bl_label = ""
+    bl_idname = "XXMI_PHYS_PT_weight_tools"
+    bl_parent_id = "XXMI_PHYS_PT_bone"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = 'XXMI Physics'
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw_header(self, context):
+        self.layout.label(text="물리 가중치 보호 & 정규화", icon='FAKE_USER_ON')
+
+    def draw(self, context):
+        layout = self.layout
+        draw_help_button(
+            layout,
+            (
+                "[물리 가중치 보호 & 정규화]\n\n"
+                "• [모델 편집용으로 보관]: XXMI_* 가중치를 메쉬 속성으로 별도 보관해 Blender의 Normalize All 등 일반 본 웨이트 편집 시 물리 가중치가 망가지지 않게 보호합니다.\n"
+                "• 보관된 상태 그대로 프리뷰와 모드 주입이 동작합니다.\n"
+                "• [물리 웨이트 직접 편집]: 보관된 물리 그룹을 임시로 꺼내 웨이트 페인트합니다. 완료 후 다시 보관을 누르세요.\n"
+                "• [커스텀 피직스만 노멀라이즈]: 등록된 물리 본끼리만 정점별 합계를 1로 맞추거나 1 초과분만 줄입니다. 일반 본·강체·잠긴 물리 그룹은 유지됩니다."
+            ),
+        )
+
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+
+        from ..core import weight_storage
+        col = layout.column(align=True)
+        if context.scene.get(weight_storage.EDIT, False):
+            col.label(text="물리 웨이트 직접 편집 중", icon='BRUSH_DATA')
+            col.label(text="일반 정규화 전에 편집을 완료하세요.")
+            col.operator("object.xxmi_store_physics_weights", text="편집 완료 · 다시 보관", icon='LOCKED')
+        else:
+            exposed = any(
+                obj.type == 'MESH' and any(g.name.startswith("XXMI_") for g in obj.vertex_groups)
+                for obj in context.scene.objects
+            )
+            parked = weight_storage.is_parked_mode(context.scene)
+            if parked and not exposed:
+                col.label(text="보관 중 (프리뷰·내보내기 정상 동작)", icon='LOCKED')
+            elif exposed:
+                col.label(text="일반 본 정규화 전에 보관할 수 있습니다.", icon='UNLOCKED')
+            col.operator("object.xxmi_store_physics_weights", icon='LOCKED')
+            if parked or any(weight_storage.has_stored_weights(o) for o in context.scene.objects):
+                col.operator("object.xxmi_edit_physics_weights", icon='BRUSH_DATA')
+
+        layout.separator()
+        layout.operator("object.xxmi_normalize_physics_weights", text="커스텀 피직스만 노멀라이즈", icon='MOD_VERTEX_WEIGHT')
+
+
 classes = (
     XXMI_PHYS_PT_bone,
+    XXMI_PHYS_PT_weight_tools,
 )
 
 

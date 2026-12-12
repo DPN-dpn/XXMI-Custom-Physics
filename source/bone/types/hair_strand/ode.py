@@ -181,7 +181,7 @@ def eval_hair_chain_vertex_disp(
     return d_local
 
 
-def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_turn=(0., 0., 0.), *, wide=False, colliders=None):
+def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_turn=(0., 0., 0.), *, wide=False, colliders=None, capsules=None):
     """Root-centered XPBD hair chain solver matching HLSL SimulateStrandNodes."""
     import numpy as np
     from ....core.root_rotation import quaternion_product, rotate_vectors
@@ -279,6 +279,19 @@ def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_
             if r_val > 1e-5:
                 root_colliders.append((
                     np.array((float(cx), float(cy), float(cz)), dtype=np.float64) - root_origin,
+                    r_val,
+                ))
+
+    root_capsules = []
+    if capsules:
+        from ....collider.data import project_point_outside_capsule
+        root_origin = rest[0]
+        for _, c_start, c_end, c_rad in capsules[:8]:
+            r_val = float(c_rad)
+            if r_val > 1e-5:
+                root_capsules.append((
+                    np.asarray(c_start, dtype=np.float64) - root_origin,
+                    np.asarray(c_end, dtype=np.float64) - root_origin,
                     r_val,
                 ))
 
@@ -409,6 +422,14 @@ def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_
                         vn = float(np.dot(V_pred[i + 1], n))
                         if vn < 0.0:
                             V_pred[i + 1] = V_pred[i + 1] - n * vn
+            if root_capsules:
+                for cap_a, cap_b, cap_r in root_capsules:
+                    new_p, n = project_point_outside_capsule(P[i + 1], cap_a, cap_b, cap_r)
+                    if n is not None:
+                        P[i + 1] = new_p
+                        vn = float(np.dot(V_pred[i + 1], n))
+                        if vn < 0.0:
+                            V_pred[i + 1] = V_pred[i + 1] - n * vn
 
         for i in range(count):
             u = float(arc_lens[i]) / max(total_len, 1e-5)
@@ -447,6 +468,30 @@ def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_
                     if dist_m < col_r and dist_m > 1e-6:
                         nm = to_m / dist_m
                         p_final = p_final + nm * (2.0 * (col_r - dist_m))
+                        pushed = p_final - P[i]
+                        p_len = float(np.linalg.norm(pushed))
+                        if p_len > 1e-6:
+                            direction = pushed / p_len
+                            p_final = P[i] + direction * seg_lens[i]
+                        vn = float(np.dot(V_pred[i + 1], nm))
+                        if vn < 0.0:
+                            V_pred[i + 1] = V_pred[i + 1] - nm * vn
+            if root_capsules:
+                for cap_a, cap_b, cap_r in root_capsules:
+                    new_p, n = project_point_outside_capsule(p_final, cap_a, cap_b, cap_r)
+                    if n is not None:
+                        pushed = new_p - P[i]
+                        p_len = float(np.linalg.norm(pushed))
+                        if p_len > 1e-6:
+                            direction = pushed / p_len
+                            p_final = P[i] + direction * seg_lens[i]
+                        vn = float(np.dot(V_pred[i + 1], n))
+                        if vn < 0.0:
+                            V_pred[i + 1] = V_pred[i + 1] - n * vn
+                    p_mid = 0.5 * (P[i] + p_final)
+                    new_m, nm = project_point_outside_capsule(p_mid, cap_a, cap_b, cap_r)
+                    if nm is not None:
+                        p_final = p_final + (new_m - p_mid) * 2.0
                         pushed = p_final - P[i]
                         p_len = float(np.linalg.norm(pushed))
                         if p_len > 1e-6:

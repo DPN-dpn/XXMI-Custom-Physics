@@ -68,6 +68,10 @@ float3 ChainNodeOffset(uint bone, uint node)
 float3 ApplyDisp_Bust(uint b, float w, float3 v_pos) {
     uint base_slot = b * 8;
     float3 disp_1 = PhysState[base_slot + 0].xyz;
+    float4 p0 = BONE_PARAM0(b);
+    float v_scale = (p0.x > 0.0001 || p0.y > 0.0001) ? p0.x : 1.0;
+    float l_scale = (p0.x > 0.0001 || p0.y > 0.0001) ? p0.y : 1.0;
+    disp_1 = float3(disp_1.x * l_scale, disp_1.y, disp_1.z * v_scale);
     return disp_1 * (w * BONE_SCALE(b));
 }
 
@@ -180,7 +184,17 @@ float3 ApplyDisp_Hip(uint b, float w, float3 v_pos) {
         max(0.0, raw_disp.y * 0.25) + abs(raw_disp.z) * 0.16 - raw_disp.z * 0.08,
         raw_disp.z
     );
+    float4 p0 = BONE_PARAM0(b);
+    float v_scale = (p0.x > 0.0001 || p0.y > 0.0001) ? p0.x : 1.0;
+    float l_scale = (p0.x > 0.0001 || p0.y > 0.0001) ? p0.y : 1.0;
+    hip_arc = float3(hip_arc.x * l_scale, hip_arc.y, hip_arc.z * v_scale);
     return hip_arc * (w * BONE_SCALE(b));
+}
+
+
+float3 ApplyDisp_Skirt(uint b, float w, float3 v_pos)
+{
+    return PhysState[b * 8].xyz * (BONE_SCALE(b) * w);
 }
 
 
@@ -191,6 +205,7 @@ float3 ApplyBoneDisplacement(uint b, float w, float3 v_pos) {
     if (bt == 3) return ApplyDisp_HairSheet(b, w, v_pos);
     if (bt == 4) return ApplyDisp_HairBun(b, w, v_pos);
     if (bt == 5) return ApplyDisp_HairAhoge(b, w, v_pos);
+    if (bt == 6) return ApplyDisp_Skirt(b, w, v_pos);
     return ApplyDisp_Bust(b, w, v_pos);
 }
 

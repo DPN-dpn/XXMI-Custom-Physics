@@ -88,9 +88,12 @@ class HipMorphBonePlugin(BoneTypePlugin):
         cls, b_st, anim_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt,
         stiff, damp, inertia, idle, speed, params
     ):
-        return simulate_hip_ode(
-            b_st, anim_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt, stiff, damp, inertia, idle, speed
+        disp = simulate_hip_ode(
+            b_st, anim_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt, stiff, damp, inertia, idle, speed, params=params
         )
+        v_scale = float(params.get("vertical_strength", 1.0)) if params else 1.0
+        l_scale = float(params.get("lateral_strength", 1.0)) if params else 1.0
+        return Vector((disp.x * l_scale, disp.y, disp.z * v_scale))
 
     @classmethod
     def resolve_shader_type_id(cls, params, is_pelvis_fallback: bool = False) -> int:

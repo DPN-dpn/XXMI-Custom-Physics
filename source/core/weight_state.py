@@ -34,8 +34,9 @@ def _input_signature(context, props):
             digest.update(repr((bone.name, tuple(bone.head_local), tuple(bone.tail_local),
                                 bone.head_radius, bone.tail_radius, bone.envelope_distance,
                                 bone.get("xxmi_base_radius"))).encode())
+    from . import weight_storage
     for obj in sorted(context.scene.objects, key=lambda item: item.name):
-        if obj.type != 'MESH' or not any(group.name in group_names for group in obj.vertex_groups):
+        if obj.type != 'MESH' or not any(weight_storage.has_group(obj, gname) for gname in group_names):
             continue
         digest.update(obj.name.encode())
         digest.update(world_vertex_positions(obj).tobytes())

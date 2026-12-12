@@ -35,12 +35,17 @@ def handle_bone_item_rename(item, context=None):
     old_vg_name = get_bone_vg_name(prev_name)
     new_vg_name = get_bone_vg_name(new_name)
 
-    # 1. 씬 내 모든 메쉬 오브젝트의 버텍스 그룹 이름 일괄 변경
+    # 1. 씬 내 모든 메쉬 오브젝트의 버텍스 그룹(및 보관 속성) 이름 일괄 변경
+    from ..core import weight_storage
     for obj in bpy.data.objects:
         if obj.type == 'MESH':
             vg = obj.vertex_groups.get(old_vg_name)
             if vg:
                 vg.name = new_vg_name
+            try:
+                weight_storage.rename_group(obj, old_vg_name, new_vg_name)
+            except ValueError:
+                pass
 
     # 2. 물리 리그 내의 본 이름 변경
     props = getattr(bpy.context.scene, "xxmi_custom_physics_props", None) if bpy.context else None
@@ -189,6 +194,12 @@ def get_bone_params(props, bname):
         "smooth_iterations": int(getattr(src, "smooth_iterations", getattr(props, "smooth_iterations", 2))),
         "lock_registered_verts": bool(getattr(src, "lock_registered_verts", getattr(props, "lock_registered_verts", True))),
         "strength": float(getattr(src, "strength", getattr(props, "strength", 1.0))),
+        "vertical_strength": float(getattr(src, "vertical_strength", 1.0)),
+        "lateral_strength": float(getattr(src, "lateral_strength", 1.0)),
+        "directional_3d_inertia": bool(getattr(src, "directional_3d_inertia", True)),
+        "root_anchor_mode": str(getattr(src, "root_anchor_mode", "AUTO")),
+        "root_anchor_mesh": getattr(src, "root_anchor_mesh", None),
+        "root_anchor_vertices": tuple(int(v) for v in getattr(src, "root_anchor_vertices", (-1, -1, -1))),
         "speed": float(getattr(src, "speed", getattr(props, "speed", 1.1))),
         "damping": float(getattr(src, "damping", getattr(props, "damping", 0.85))),
         "inertia": float(getattr(src, "inertia", getattr(props, "inertia", 1.2))),

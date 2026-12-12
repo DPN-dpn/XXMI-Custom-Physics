@@ -55,16 +55,13 @@ def _collect_non_hair_world_points(context, props, world_chains):
             if valid:
                 mask[valid] = False
 
-        # Also exclude any vertex with meaningful weight on a hair bone group.
-        hair_gids = {vg.index for vg in obj.vertex_groups if vg.name in hair_vgroup_names}
-        if hair_gids:
-            for v in mesh.vertices:
-                if not mask[v.index]:
-                    continue
-                for g in v.groups:
-                    if g.group in hair_gids and g.weight > 0.05:
-                        mask[v.index] = False
-                        break
+        # Also exclude any vertex with meaningful weight on a hair bone group (live or parked).
+        from . import weight_storage
+        present_hair = [name for name in hair_vgroup_names if weight_storage.has_group(obj, name)]
+        if present_hair:
+            w_map = weight_storage.read_weights(obj, present_hair)
+            for arr in w_map.values():
+                mask &= arr <= 0.05
 
         if not np.any(mask):
             continue

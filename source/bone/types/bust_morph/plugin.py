@@ -87,7 +87,7 @@ class BustMorphBonePlugin(BoneTypePlugin):
         stiff, damp, inertia, idle, speed, params
     ):
         return simulate_bust_ode(
-            b_st, anim_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt, stiff, damp, inertia, idle, speed
+            b_st, anim_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt, stiff, damp, inertia, idle, speed, params=params
         )
 
     @classmethod

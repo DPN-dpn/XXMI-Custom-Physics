@@ -92,10 +92,18 @@ float3 ChainNodeOffset(uint bone, uint node)
 }
 
 
-// 1. 바스트 모핑 본(가슴) 전용 물리 적분: 전후·상하 탄성 및 흉부 호흡
+// 1. 바스트 모핑 본(가슴·장식) 전용 물리 적분: 본 방향 3D 관성 + 전후·상하 탄성 및 흉부 호흡
 void SimulateBust(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b, inout float3 prev_disp, inout float3 spring_vel) {
     float3 anim_vel = raw_vel / (1.0 + length(raw_vel) * 0.5);
     float3 ext_force = -anim_vel * (12.0 * cfg.inertia_scale);
+
+    float3 bone_axis = BONE_REST_TIP(b) - BONE_REST_ROOT(b);
+    float axis_len = length(bone_axis);
+    if (axis_len > 1e-4) {
+        bone_axis /= axis_len;
+        float axial = dot(ext_force, bone_axis);
+        ext_force = (ext_force - bone_axis * axial) + bone_axis * (axial * 0.25);
+    }
 
     if (cfg.idle_scale > 0.001) {
         float breath_t = time * (2.8 * cfg.speed) + float(b) * 0.785398;
@@ -970,6 +978,15 @@ void SimulateHip(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint 
 }
 
 
+void SimulateSkirt(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b, inout float3 prev_disp, inout float3 spring_vel)
+{
+    float3 ext_f = float3(-raw_vel.x, -raw_vel.y * 0.5, -raw_vel.z) * cfg.inertia_scale;
+    float3 f = ext_f - cfg.stiff_k * prev_disp - cfg.damp_c * spring_vel;
+    spring_vel = clamp(spring_vel + f * sub_dt, -8.0, 8.0);
+    prev_disp = clamp(prev_disp + spring_vel * sub_dt, -0.8, 0.8);
+}
+
+
 
 float3 LiveToRestVector(float3 v, float time, uint boneCount)
 {
@@ -1143,7 +1160,7 @@ void main() {
         float3 v3         = s6.xyz;
 
         BoneConfig cfg = BONES(b);
-        bool world_chain = HasChainNodeState(b) && (cfg.bone_type == 3 || cfg.bone_type == 2)
+        bool world_chain = HasChainNodeState(b) && (cfg.bone_type == 3 || cfg.bone_type == 2 || cfg.bone_type == 6)
             && ChainSegmentCount(b, NUM_BONES) > 0;
         // Shadow draws can reach Motion before Track sees this frame's valid transform.
         if (world_chain && !CurrentObjectFrame(time)) continue;
@@ -1207,6 +1224,8 @@ void main() {
                     SimulateHairBun(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel);
                 }                 else if (cfg.bone_type == 5) {
                     SimulateHairAhoge(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel, tip_disp, tip_vel, d3, v3, wave_phase);
+                }                 else if (cfg.bone_type == 6) {
+                    if (HasChainNodeState(b) && ChainSegmentCount(b, NUM_BONES) > 0) { SimulateStrandNodes(cfg, b, chain_velocity, chain_head_turn, time, dt, chain_reset); } else { SimulateSkirt(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel); }
                 }
 
                 prev_root = curr_root;

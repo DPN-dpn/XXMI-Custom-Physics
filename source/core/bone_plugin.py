@@ -106,6 +106,12 @@ class BoneTypePlugin:
         dst.smooth_iterations = src.smooth_iterations
         dst.lock_registered_verts = src.lock_registered_verts
         dst.strength = src.strength
+        if hasattr(src, "vertical_strength") and hasattr(dst, "vertical_strength"):
+            dst.vertical_strength = src.vertical_strength
+        if hasattr(src, "lateral_strength") and hasattr(dst, "lateral_strength"):
+            dst.lateral_strength = src.lateral_strength
+        if hasattr(src, "directional_3d_inertia") and hasattr(dst, "directional_3d_inertia"):
+            dst.directional_3d_inertia = src.directional_3d_inertia
         dst.speed = src.speed
         dst.damping = src.damping
         dst.inertia = src.inertia
@@ -142,6 +148,12 @@ class BoneTypePlugin:
     def draw_physics_params(cls, layout, target) -> None:
         """3패널(물리 거동 파라미터 박스)에 본 종류별 전용 물리 파라미터 UI를 그립니다."""
         layout.prop(target, "strength")
+        if hasattr(target, "vertical_strength") and hasattr(target, "lateral_strength"):
+            row = layout.row(align=True)
+            row.prop(target, "vertical_strength", text="상하")
+            row.prop(target, "lateral_strength", text="좌우")
+        if hasattr(target, "directional_3d_inertia"):
+            layout.prop(target, "directional_3d_inertia")
         layout.prop(target, "speed")
         layout.prop(target, "damping")
         layout.prop(target, "inertia")
@@ -202,7 +214,12 @@ class BoneTypePlugin:
     @classmethod
     def pack_shader_vertex_params(cls, params) -> tuple:
         """Pass 2(CustomPhysics)용 본별 범용 float4 파라미터(BONE_PARAM0)를 반환합니다."""
-        return (0.0, 0.0, 0.0, 0.0)
+        return (
+            float(params.get("vertical_strength", 1.0)),
+            float(params.get("lateral_strength", 1.0)),
+            1.0 if params.get("directional_3d_inertia", True) else 0.0,
+            0.0,
+        )
 
     @classmethod
     def get_shader_motion_hlsl(cls) -> str:

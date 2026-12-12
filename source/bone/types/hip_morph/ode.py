@@ -6,7 +6,9 @@ import math
 from mathutils import Vector
 
 
-def simulate_hip_ode(b_st, raw_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt, stiff, damp, inertia, idle, speed):
+def simulate_hip_ode(
+    b_st, raw_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt, stiff, damp, inertia, idle, speed, params=None
+):
     """힙 모핑 본(엉덩이) 전용 4-Substep ODE 물리 적분 (비선형 조직 경화 + 비압축 체적 보존 곡면 호)"""
     bone_vel = Vector((
         raw_vel.x,

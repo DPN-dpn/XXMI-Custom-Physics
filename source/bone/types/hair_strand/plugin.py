@@ -346,6 +346,7 @@ class HairStrandBonePlugin(BoneTypePlugin):
                 cls.pack_shader_motion_config(params),
                 head_turn=Vector((roll_rate, 0, yaw_rate)) * (sub_dt * 4),
                 colliders=params.get("hair_colliders"),
+                capsules=params.get("body_colliders"),
             )
         return simulate_hair_ode(
             b_st, anim_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt,

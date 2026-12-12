@@ -1,5 +1,6 @@
 import bpy
 from .bone.types import get_bone_type_enum_items, get_bone_plugin, get_all_bone_plugins
+from .collider.data import XXMI_PG_body_collider
 
 
 BONE_TYPE_ITEMS = get_bone_type_enum_items()
@@ -237,6 +238,49 @@ class XXMI_PG_bone_item(bpy.types.PropertyGroup):
         step=5,
         precision=2
     )
+    vertical_strength: bpy.props.FloatProperty(
+        name="상하 강도",
+        description="이 본의 상하(수직) 방향 흔들림 배율입니다 (기본값: 1.0)",
+        default=1.0,
+        min=0.0,
+        max=3.0,
+        step=5,
+        precision=2
+    )
+    lateral_strength: bpy.props.FloatProperty(
+        name="좌우 강도",
+        description="이 본의 좌우(수평) 방향 흔들림 배율입니다 (기본값: 1.0)",
+        default=1.0,
+        min=0.0,
+        max=3.0,
+        step=5,
+        precision=2
+    )
+    directional_3d_inertia: bpy.props.BoolProperty(
+        name="본 방향 3D 관성",
+        description="켜면 본의 실제 방향(뿌리→끝)에 수직인 3차원 관성 굽힘을 적용합니다. 대각선 가슴 본이나 장식 모핑에 유용합니다",
+        default=True
+    )
+    root_anchor_mode: bpy.props.EnumProperty(
+        name="뿌리 기준점",
+        description="인게임에서 이 본의 이동을 추적할 기준 삼각형 지정 방식입니다",
+        items=[
+            ('AUTO', "뿌리 주변 자동", "주입 시 본 뿌리 주변의 비-물리 정점을 자동으로 찾습니다"),
+            ('MANUAL', "정점 3개 수동 지정", "메쉬에서 직접 선택한 정점 3개를 이 본의 기준 삼각형으로 사용합니다"),
+        ],
+        default='AUTO'
+    )
+    root_anchor_mesh: bpy.props.PointerProperty(
+        name="기준점 메쉬",
+        type=bpy.types.Object,
+        description="수동 기준 정점 3개가 속한 메쉬 오브젝트입니다",
+    )
+    root_anchor_vertices: bpy.props.IntVectorProperty(
+        name="기준 정점 3개",
+        size=3,
+        default=(-1, -1, -1),
+        description="수동 지정된 기준 삼각형의 메쉬 정점 인덱스 3개",
+    )
     speed: bpy.props.FloatProperty(
         name="탄력 속도",
         description="흔들릴 때 튕겨오르는 속도감입니다 (기본값: 1.1)",
@@ -360,6 +404,22 @@ class XXMI_PG_custom_physics_props(bpy.types.PropertyGroup):
         min=2,
         max=8
     )
+    skirt_sectors: bpy.props.IntProperty(
+        name="치마 둘레 구역 수",
+        description="치마 물리 본 생성 시 허리 둘레를 몇 개의 구역 체인으로 분할할지 지정합니다 (기본값: 6)",
+        default=6,
+        min=4,
+        max=12
+    )
+    skirt_layout: bpy.props.EnumProperty(
+        name="치마 형태",
+        description="허리 전체가 이어진 통치마인지, 옆트임이 있는 앞·뒤 패널인지 선택합니다",
+        items=[
+            ('RING', "허리 전체", "양 끝이 이어진 통치마"),
+            ('PANELS', "앞·뒤 패널", "옆트임(슬릿)을 유지하는 앞·뒤 패널 치마"),
+        ],
+        default='RING'
+    )
 
     # ── 다중 물리 본 목록 ──
     bone_items: bpy.props.CollectionProperty(
@@ -397,6 +457,11 @@ class XXMI_PG_custom_physics_props(bpy.types.PropertyGroup):
         description="3D 뷰포트에서 물리 본의 실제 원통/캡슐 반경(Envelope)을 눈으로 보면서 조절할 수 있도록 표시 방식을 전환합니다",
         default=False,
         update=on_show_envelope_update
+    )
+    show_bone_advanced: bpy.props.BoolProperty(
+        name="고급 설정 (뿌리 기준점)",
+        description="본별 뿌리 기준점 수동 지정 등 고급 설정을 펼칩니다",
+        default=False
     )
 
     peak_weight: bpy.props.FloatProperty(
@@ -519,6 +584,15 @@ class XXMI_PG_custom_physics_props(bpy.types.PropertyGroup):
         default=True
     )
 
+    body_colliders: bpy.props.CollectionProperty(
+        type=XXMI_PG_body_collider,
+        name="신체 충돌 캡슐 목록",
+    )
+    body_collider_index: bpy.props.IntProperty(
+        name="선택된 충돌 캡슐 인덱스",
+        default=0,
+    )
+
     debug_mode: bpy.props.BoolProperty(
         name="인게임 ON/OFF 토글 사용",
         description="게임 실행 중 단축키를 눌러 물리 적용 전/후를 실시간으로 비교할 수 있습니다",
@@ -535,6 +609,7 @@ class XXMI_PG_custom_physics_props(bpy.types.PropertyGroup):
 classes = (
     XXMI_PG_bone_item,
     XXMI_PG_rigid_item,
+    XXMI_PG_body_collider,
     XXMI_PG_custom_physics_props,
 )
 

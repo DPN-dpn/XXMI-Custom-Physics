@@ -6,8 +6,10 @@ import math
 from mathutils import Vector
 
 
-def simulate_bust_ode(b_st, raw_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt, stiff, damp, inertia, idle, speed):
-    """바스트 모핑 본(가슴) 전용 4-Substep ODE 물리 적분"""
+def simulate_bust_ode(
+    b_st, raw_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt, stiff, damp, inertia, idle, speed, params=None
+):
+    """바스트 모핑 본(가슴·장식) 전용 4-Substep ODE 물리 적분 (본 방향 3D 관성 + 축별 강도 지원)"""
     bone_vel = Vector((
         raw_vel.x,
         raw_vel.y - side_sign * yaw_rate * 0.45,
@@ -20,6 +22,18 @@ def simulate_bust_ode(b_st, raw_vel, yaw_rate, roll_rate, side_sign, idx, t, sub
         -bone_vel.y * 12.0 * inertia,
         -bone_vel.z * 12.0 * inertia,
     ))
+
+    # 본 방향 3D 관성: 본의 실제 휴지 축(뿌리→끝)에 수직인 굽힘 성분으로 투영해 대각선 가슴/장식 모핑 지원
+    if params and params.get("directional_3d_inertia", True):
+        r_root = params.get("rest_root")
+        r_tip = params.get("rest_tip")
+        if r_root is not None and r_tip is not None:
+            axis = Vector(r_tip) - Vector(r_root)
+            if axis.length > 1e-4:
+                axis.normalize()
+                axial = ext_force.dot(axis)
+                # 축 방향 압축은 약하게(0.25), 수직 굽힘 성분은 온전히 반영
+                ext_force = (ext_force - axis * axial) + axis * (axial * 0.25)
 
     if idle > 0.001:
         breath_phase = t * (2.8 * speed) + idx * 0.785398
@@ -42,4 +56,6 @@ def simulate_bust_ode(b_st, raw_vel, yaw_rate, roll_rate, side_sign, idx, t, sub
 
     b_st["disp"] = disp
     b_st["vel"] = vel
-    return disp
+    v_scale = float(params.get("vertical_strength", 1.0)) if params else 1.0
+    l_scale = float(params.get("lateral_strength", 1.0)) if params else 1.0
+    return Vector((disp.x * l_scale, disp.y, disp.z * v_scale))

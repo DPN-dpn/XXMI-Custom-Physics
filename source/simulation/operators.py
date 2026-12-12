@@ -1,3 +1,4 @@
+import re
 from ..bone.data import physical_bone_items
 import bpy
 import numpy as np
@@ -32,12 +33,11 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return any(
-            o.type == 'MESH' and any(vg.name.startswith("XXMI_") for vg in o.vertex_groups)
-            for o in bpy.data.objects
-        )
+        from ..core import weight_storage
+        return any(weight_storage.has_any_xxmi_group(o) for o in bpy.data.objects)
 
     def execute(self, context):
+        from ..core import weight_storage
         props = context.scene.xxmi_custom_physics_props
 
         if props.is_preview_running:
@@ -53,13 +53,13 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
             active_bones = [it.name for it in physical_bone_items(props) if it.name.strip()]
 
         if not active_bones:
-            # 씬 내 메쉬의 버텍스 그룹에서 탐색
+            # 씬 내 메쉬의 버텍스 그룹(및 보관 속성)에서 탐색
             bone_set = set()
             for o in bpy.data.objects:
                 if o.type == 'MESH':
-                    for vg in o.vertex_groups:
-                        if vg.name.startswith("XXMI_") and vg.name not in ("XXMI_Role_Rigid", "XXMI_Role_Static", "XXMI_Physics"):
-                            bone_set.add(vg.name[5:])
+                    for vg_name in weight_storage.group_names(o):
+                        if vg_name.startswith("XXMI_") and vg_name not in ("XXMI_Role_Rigid", "XXMI_Role_Static", "XXMI_Physics"):
+                            bone_set.add(vg_name[5:])
             active_bones = sorted(list(bone_set))
 
         if not active_bones:
@@ -80,7 +80,7 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
 
         mesh_objs = [
             o for o in bpy.data.objects
-            if o.type == 'MESH' and any(o.vertex_groups.get(vgn) for vgn in all_candidate_vgs)
+            if o.type == 'MESH' and any(weight_storage.has_group(o, vgn) for vgn in all_candidate_vgs)
         ]
 
         if not mesh_objs:
@@ -95,22 +95,22 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
             mesh = obj.data
             n_verts = len(mesh.vertices)
 
-            group_map = {}
+            req_names = {}
             for name in active_bones:
-                group = obj.vertex_groups.get(f"XXMI_{name}")
-                if group is None and name.lower() in ("breast.l", "l"):
-                    group = obj.vertex_groups.get("XXMI_Breast_L")
-                elif group is None and name.lower() in ("breast.r", "r"):
-                    group = obj.vertex_groups.get("XXMI_Breast_R")
-                if group is not None:
-                    group_map[group.index] = name
-            group = obj.vertex_groups.get("XXMI_Role_Rigid")
-            if group is not None:
-                group_map[group.index] = "rigid"
-            values = read_vertex_group_arrays(obj, group_map)
+                vg_name = f"XXMI_{name}"
+                if not weight_storage.has_group(obj, vg_name):
+                    if name.lower() in ("breast.l", "l") and weight_storage.has_group(obj, "XXMI_Breast_L"):
+                        vg_name = "XXMI_Breast_L"
+                    elif name.lower() in ("breast.r", "r") and weight_storage.has_group(obj, "XXMI_Breast_R"):
+                        vg_name = "XXMI_Breast_R"
+                req_names[name] = vg_name
+            req_names["rigid"] = "XXMI_Role_Rigid"
+            raw_weights = weight_storage.read_weights(obj, set(req_names.values()))
             zero = np.zeros(n_verts, dtype=np.float32)
             columns, rigid = regions.mask(
-                obj, [values.get(name, zero) for name in active_bones], values.get("rigid", zero),
+                obj,
+                [raw_weights.get(req_names[name], zero) for name in active_bones],
+                raw_weights.get("XXMI_Role_Rigid", zero),
             )
             weights_by_bone = {name: col.tolist() for name, col in zip(active_bones, columns)}
             rigid_flags = rigid.tolist()
@@ -210,33 +210,98 @@ class XXMI_OT_preview_physics(bpy.types.Operator):
 
 class XXMI_OT_copy_physics_params_to_all(bpy.types.Operator):
     bl_idname = "object.xxmi_copy_physics_params_to_all"
-    bl_label = "동일 종류 본에 현재 설정 복사"
-    bl_description = "현재 선택된 본의 가중치 및 물리 파라미터를 동일한 종류(모핑/헤어)의 다른 본들에 일괄 복사합니다"
+    bl_label = "본 설정 일괄 복사"
+    bl_description = "선택된 본의 가중치 및 물리 파라미터를 동일 종류의 전체 본 또는 이름 앞부분이 같은 본들에 일괄 복사합니다"
     bl_options = {'REGISTER', 'UNDO'}
+
+    copy_all: bpy.props.BoolProperty(
+        name="동일 종류 전체 본에 복사",
+        description="끄면 아래 이름 앞부분이 일치하는 본에만 복사합니다",
+        default=True,
+        options={'SKIP_SAVE'},
+    )
+    prefix: bpy.props.StringProperty(
+        name="이름 앞부분",
+        description="복사할 대상 본 이름의 앞부분 (예: 1, 머리카락, Breast)",
+        default="",
+    )
+    source_name: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     @classmethod
     def poll(cls, context):
         props = context.scene.xxmi_custom_physics_props
         return len(props.bone_items) > 1 and (0 <= props.bone_item_index < len(props.bone_items))
 
+    def _resolve_targets(self, props, source):
+        from ..core import get_bone_plugin
+        src_plugin = get_bone_plugin(getattr(source, "bone_type", "MORPH"))
+        prefix = self.prefix.strip()
+        targets = []
+        for item in props.bone_items:
+            if item == source:
+                continue
+            item_plugin = get_bone_plugin(getattr(item, "bone_type", "MORPH"))
+            if item_plugin.type_id != src_plugin.type_id:
+                continue
+            if self.copy_all or (prefix and item.name.startswith(prefix)):
+                targets.append(item)
+        return targets
+
+    def invoke(self, context, event):
+        props = context.scene.xxmi_custom_physics_props
+        source = props.bone_items[props.bone_item_index]
+        self.source_name = source.name
+        digits = re.match(r'[0-9]+', source.name)
+        if digits:
+            self.prefix = digits.group()
+            self.copy_all = False
+        else:
+            self.prefix = ""
+            self.copy_all = True
+        return context.window_manager.invoke_props_dialog(self, width=320)
+
+    def draw(self, context):
+        layout = self.layout
+        props = context.scene.xxmi_custom_physics_props
+        source = props.bone_items.get(self.source_name)
+        layout.label(text=f"원본 본: {self.source_name}", icon='BONE_DATA')
+        layout.prop(self, "copy_all")
+        row = layout.row()
+        row.enabled = not self.copy_all
+        row.prop(self, "prefix")
+        targets = self._resolve_targets(props, source) if source is not None else []
+        layout.separator()
+        layout.label(text=f"복사 대상 {len(targets)}개")
+        for item in targets[:6]:
+            layout.label(text=f"• {item.name}")
+        if len(targets) > 6:
+            layout.label(text=f"… 외 {len(targets) - 6}개")
+
     def execute(self, context):
         from ..core import get_bone_plugin
         props = context.scene.xxmi_custom_physics_props
-        curr = props.bone_items[props.bone_item_index]
-        curr_btype = getattr(curr, "bone_type", "MORPH")
-        curr_plugin = get_bone_plugin(curr_btype)
+        source = (
+            props.bone_items.get(self.source_name)
+            if self.source_name
+            else props.bone_items[props.bone_item_index]
+        )
+        if source is None:
+            self.report({'WARNING'}, "원본 본을 찾을 수 없습니다.")
+            return {'CANCELLED'}
+        if not self.copy_all and not self.prefix.strip():
+            self.report({'WARNING'}, "이름 앞부분을 입력하거나 '동일 종류 전체 본에 복사'를 켜주세요.")
+            return {'CANCELLED'}
 
-        count = 0
-        for i, item in enumerate(props.bone_items):
-            if i == props.bone_item_index:
-                continue
-            item_plugin = get_bone_plugin(getattr(item, "bone_type", "MORPH"))
-            if item_plugin.type_id != curr_plugin.type_id:
-                continue
-            curr_plugin.copy_params(curr, item)
-            count += 1
+        curr_plugin = get_bone_plugin(getattr(source, "bone_type", "MORPH"))
+        targets = self._resolve_targets(props, source)
+        if not targets:
+            self.report({'WARNING'}, "조건에 맞는 복사 대상 본이 없습니다.")
+            return {'CANCELLED'}
 
-        self.report({'INFO'}, f"본 '{curr.name}'의 설정을 동일 종류의 본 {count}개에 복사했습니다.")
+        for item in targets:
+            curr_plugin.copy_params(source, item)
+
+        self.report({'INFO'}, f"본 '{source.name}'의 설정을 {len(targets)}개 본에 복사했습니다.")
         return {'FINISHED'}
 
 

@@ -62,10 +62,8 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return any(
-            o.type == 'MESH' and any(vg.name.startswith("XXMI_") for vg in o.vertex_groups)
-            for o in bpy.data.objects
-        )
+        from ..core import weight_storage
+        return any(weight_storage.has_any_xxmi_group(o) for o in bpy.data.objects)
 
     def execute(self, context):
         props = context.scene.xxmi_custom_physics_props
@@ -112,12 +110,13 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
             bone_heads_world.append(Vector(h) if h is not None else None)
             bone_tails_world.append(Vector(t) if t is not None else None)
 
+        from ..core import weight_storage
         all_bone_vgs = {f"XXMI_{bn}" for bn in active_bones}
         target_vgs = all_bone_vgs | {"XXMI_Breast_L", "XXMI_Breast_R", "XXMI_Role_Rigid"}
 
         physics_objs = [
             o for o in bpy.data.objects
-            if o.type == 'MESH' and any(o.vertex_groups.get(vgn) for vgn in target_vgs)
+            if o.type == 'MESH' and any(weight_storage.has_group(o, vgn) for vgn in target_vgs)
         ]
 
         if not physics_objs:
@@ -139,31 +138,28 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
             if n_verts == 0:
                 continue
 
-            group_map = {}
+            req_names = {}
             for bi, bn in enumerate(active_bones):
-                vg = obj.vertex_groups.get(f"XXMI_{bn}")
-                if vg:
-                    group_map[vg.index] = f"bone_{bi}"
+                vg_name = f"XXMI_{bn}"
+                if weight_storage.has_group(obj, vg_name):
+                    req_names[f"bone_{bi}"] = vg_name
 
             # 레거시 버텍스 그룹 호환
-            if 0 < num_bones and "bone_0" not in group_map.values():
-                vg_l = obj.vertex_groups.get("XXMI_Breast_L")
-                if vg_l:
-                    group_map[vg_l.index] = "bone_0"
-            if 1 < num_bones and "bone_1" not in group_map.values():
-                vg_r = obj.vertex_groups.get("XXMI_Breast_R")
-                if vg_r:
-                    group_map[vg_r.index] = "bone_1"
+            if 0 < num_bones and "bone_0" not in req_names and weight_storage.has_group(obj, "XXMI_Breast_L"):
+                req_names["bone_0"] = "XXMI_Breast_L"
+            if 1 < num_bones and "bone_1" not in req_names and weight_storage.has_group(obj, "XXMI_Breast_R"):
+                req_names["bone_1"] = "XXMI_Breast_R"
 
-            vg_rig = obj.vertex_groups.get("XXMI_Role_Rigid")
-            if vg_rig:
-                group_map[vg_rig.index] = "rigid"
+            if weight_storage.has_group(obj, "XXMI_Role_Rigid"):
+                req_names["rigid"] = "XXMI_Role_Rigid"
 
-            arrs = read_vertex_group_arrays(obj, group_map)
+            raw_weights = weight_storage.read_weights(obj, set(req_names.values()))
             zeros = np.zeros(n_verts, dtype=np.float32)
 
             w_bones_list, is_rigid = regions.mask(
-                obj, [arrs.get(f"bone_{bi}", zeros) for bi in range(num_bones)], arrs.get("rigid", zeros),
+                obj,
+                [raw_weights.get(req_names.get(f"bone_{bi}", ""), zeros) for bi in range(num_bones)],
+                raw_weights.get(req_names.get("rigid", ""), zeros),
             )
             is_rigid = is_rigid.astype(np.float32)
 
@@ -317,9 +313,28 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
             skinning_bindings = {}
             ini_buf_records = {}
             world_colliders = []
-            if world_chains and getattr(props, "enable_hair_body_collision", True):
-                from ..core.hair_colliders import fit_hair_colliders
-                world_colliders = fit_hair_colliders(context, props, world_chains)
+            if world_chains:
+                from ..collider.data import collider_specs
+                from ..core.hair_colliders import MAX_COLLIDERS
+
+                # 1. 수동 배치한 신체 충돌 캡슐을 최우선 충돌 구체(축 샘플링)로 변환
+                for spec in collider_specs(props):
+                    s_w = spec["start_world"]
+                    e_w = spec["end_world"]
+                    r_w = float(spec["radius"])
+                    seg_len = float(np.linalg.norm(e_w - s_w))
+                    n_samples = 1 if seg_len < max(0.02, r_w * 0.6) else (3 if seg_len > r_w * 2.4 else 2)
+                    for si in range(n_samples):
+                        t_s = 0.5 if n_samples == 1 else si / float(n_samples - 1)
+                        pt = s_w * (1.0 - t_s) + e_w * t_s
+                        world_colliders.append((float(pt[0]), float(pt[1]), float(pt[2]), r_w))
+
+                # 2. 남은 슬롯에 자동 헤어-바디 충돌 구체 추가
+                if getattr(props, "enable_hair_body_collision", True) and len(world_colliders) < MAX_COLLIDERS:
+                    from ..core.hair_colliders import fit_hair_colliders
+                    auto_cols = fit_hair_colliders(context, props, world_chains)
+                    world_colliders.extend(auto_cols[: max(0, MAX_COLLIDERS - len(world_colliders))])
+                world_colliders = world_colliders[:MAX_COLLIDERS]
 
             def _resolve_blend_file(b_sec):
                 for ln in ini_sections.get(b_sec, []):
@@ -712,6 +727,22 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                         else:
                             aux_idx = root_idx
 
+                        # 수동 지정된 뿌리 기준 정점 3개가 있으면 최우선으로 매칭
+                        if b_params.get("root_anchor_mode") == "MANUAL":
+                            a_mesh = b_params.get("root_anchor_mesh")
+                            a_verts = b_params.get("root_anchor_vertices", (-1, -1, -1))
+                            if (
+                                a_mesh is not None
+                                and a_mesh.type == "MESH"
+                                and len(a_verts) == 3
+                                and all(0 <= vi < len(a_mesh.data.vertices) for vi in a_verts)
+                            ):
+                                m_pts = [np.array(a_mesh.matrix_world @ a_mesh.data.vertices[vi].co, dtype=np.float64) for vi in a_verts]
+                                m_root = int(np.linalg.norm(buf_in_world - m_pts[0], axis=1).argmin())
+                                m_aux = int(np.linalg.norm(buf_in_world - m_pts[1], axis=1).argmin())
+                                root_idx = m_root
+                                aux_idx = m_aux if m_aux != m_root else int(np.linalg.norm(buf_in_world - m_pts[2], axis=1).argmin())
+
                         root_indices.append((root_idx, aux_idx, btype_id, sign_x))
 
                     # 두부 추적(고개 각속도)을 요구하는 본 플러그인이 있는 경우 추적 정점(Left/Right + Forehead) 도출
@@ -1090,6 +1121,36 @@ class XXMI_OT_load_physics_from_mod(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class XXMI_OT_update_physics_params(bpy.types.Operator):
+    bl_idname = "object.xxmi_update_physics_params"
+    bl_label = "파라미터만 빠르게 갱신"
+    bl_description = "메쉬·웨이트·INI는 건드리지 않고 이미 주입된 모드의 물리 파라미터(강도·속도·감쇠·관성 등)만 즉시 갱신합니다"
+    bl_options = {'REGISTER'}
+
+    @classmethod
+    def poll(cls, context):
+        props = getattr(context.scene, "xxmi_custom_physics_props", None)
+        return bool(props and props.target_mod_dir.strip() and len(props.bone_items) > 0)
+
+    def execute(self, context):
+        from .param_updater import update_injected_parameters
+
+        props = context.scene.xxmi_custom_physics_props
+        target_dir = props.target_mod_dir.strip()
+        if not target_dir or not os.path.exists(target_dir):
+            self.report({'ERROR'}, "모드 폴더 경로를 먼저 지정해주세요.")
+            return {'CANCELLED'}
+
+        try:
+            updated_files, bone_count = update_injected_parameters(props, target_dir)
+        except (ValueError, OSError) as error:
+            self.report({'ERROR'}, str(error))
+            return {'CANCELLED'}
+
+        self.report({'INFO'}, f"물리 파라미터 갱신 완료 ({bone_count}개 본, 버퍼 {updated_files}개). 게임에서 F10으로 다시 불러오세요.")
+        return {'FINISHED'}
+
+
 class XXMI_OT_physics_dir_picker(bpy.types.Operator):
     bl_idname = "object.xxmi_physics_dir_picker"
     bl_label = "모드 폴더 선택"
@@ -1109,6 +1170,7 @@ class XXMI_OT_physics_dir_picker(bpy.types.Operator):
 
 classes = (
     XXMI_OT_apply_custom_physics,
+    XXMI_OT_update_physics_params,
     XXMI_OT_rollback_custom_physics,
     XXMI_OT_load_physics_from_mod,
     XXMI_OT_physics_dir_picker,
@@ -1116,6 +1178,8 @@ classes = (
 
 
 def register():
+    from ..core.weight_storage import protected_execute
+    XXMI_OT_load_physics_from_mod.execute = protected_execute(XXMI_OT_load_physics_from_mod.execute)
     for cls in classes:
         bpy.utils.register_class(cls)
 

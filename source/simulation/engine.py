@@ -78,6 +78,8 @@ def _step_preview_ode(t, props, active_bones):
     rig_mw = rig.matrix_world if (rig and rig.type == 'ARMATURE') else None
 
     chains = _PREVIEW_CACHE.get("chains", {})
+    from ..collider.data import preview_body_colliders
+    body_capsules = preview_body_colliders(props)
     for idx, bn in enumerate(active_bones):
         params = get_bone_params(props, bn)
         btype = params.get("bone_type", "MORPH")
@@ -108,6 +110,7 @@ def _step_preview_ode(t, props, active_bones):
             params["chain_segments"] = len(rest) - 1
             params["authored_chain"] = rest
             params["hair_colliders"] = _PREVIEW_CACHE.get("hair_colliders", [])
+            params["body_colliders"] = body_capsules
         params["rest_root"] = rest_root
         params["rest_tip"] = rest_tip
         if side_sign is None:
@@ -140,6 +143,42 @@ def _step_preview_ode(t, props, active_bones):
             b_st, preview_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt,
             stiff, damp, inertia, idle, speed, params
         )
+
+    # Skirt ring circumferential spread constraint across neighbouring sectors
+    skirt_groups = {}
+    for bn in active_bones:
+        if bn not in chains:
+            continue
+        p = get_bone_params(props, bn)
+        if p.get("bone_type") == "SKIRT" and p.get("skirt_limit_spread") and p.get("skirt_group_id"):
+            skirt_groups.setdefault(p["skirt_group_id"], []).append((bn, p))
+    for gid, members in skirt_groups.items():
+        if len(members) < 2:
+            continue
+        layout_mode = members[0][1].get("skirt_layout", "RING")
+        spread_ratio = max(0.0, float(members[0][1].get("skirt_ring_spread", 0.45)))
+        pair_count = len(members) if layout_mode == "RING" else len(members) - 1
+        for k in range(pair_count):
+            bn_a = members[k][0]
+            bn_b = members[(k + 1) % len(members)][0]
+            st_a = bones_state.get(bn_a)
+            st_b = bones_state.get(bn_b)
+            if not st_a or not st_b or "chain_posed" not in st_a or "chain_posed" not in st_b:
+                continue
+            posed_a = st_a["chain_posed"]
+            posed_b = st_b["chain_posed"]
+            rest_a = np.asarray(chains[bn_a][1], dtype=np.float64)
+            rest_b = np.asarray(chains[bn_b][1], dtype=np.float64)
+            n_nodes = min(len(posed_a), len(posed_b), len(rest_a), len(rest_b))
+            for ni in range(1, n_nodes):
+                rest_d = float(np.linalg.norm(rest_b[ni] - rest_a[ni]))
+                max_d = rest_d * (1.0 + spread_ratio)
+                diff = posed_b[ni] - posed_a[ni]
+                cur_d = float(np.linalg.norm(diff))
+                if cur_d > max_d and cur_d > 1e-6:
+                    corr = diff * (0.5 * (cur_d - max_d) / cur_d)
+                    posed_a[ni] = posed_a[ni] + corr
+                    posed_b[ni] = posed_b[ni] - corr
 
     state["last_displacements"] = disps_out
     return disps_out

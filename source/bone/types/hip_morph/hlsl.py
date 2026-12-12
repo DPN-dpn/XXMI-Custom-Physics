@@ -47,6 +47,10 @@ APPLY_HIP_HLSL = """float3 ApplyDisp_Hip(uint b, float w, float3 v_pos) {
         max(0.0, raw_disp.y * 0.25) + abs(raw_disp.z) * 0.16 - raw_disp.z * 0.08,
         raw_disp.z
     );
+    float4 p0 = BONE_PARAM0(b);
+    float v_scale = (p0.x > 0.0001 || p0.y > 0.0001) ? p0.x : 1.0;
+    float l_scale = (p0.x > 0.0001 || p0.y > 0.0001) ? p0.y : 1.0;
+    hip_arc = float3(hip_arc.x * l_scale, hip_arc.y, hip_arc.z * v_scale);
     return hip_arc * (w * BONE_SCALE(b));
 }
 """

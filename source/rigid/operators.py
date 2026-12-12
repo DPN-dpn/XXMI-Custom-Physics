@@ -354,7 +354,18 @@ classes = (
 )
 
 
+_PROTECTED_CLASSES = (
+    XXMI_OT_rigid_item_add,
+    XXMI_OT_rigid_item_remove,
+    XXMI_OT_rigid_item_assign,
+    XXMI_OT_rigid_item_remove_verts,
+)
+
+
 def register():
+    from ..core.weight_storage import protected_execute
+    for cls in _PROTECTED_CLASSES:
+        cls.execute = protected_execute(cls.execute)
     for cls in classes:
         bpy.utils.register_class(cls)
 
