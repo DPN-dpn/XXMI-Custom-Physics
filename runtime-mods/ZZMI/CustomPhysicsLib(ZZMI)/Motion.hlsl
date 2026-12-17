@@ -518,6 +518,25 @@ float4 StrandFrameQuat(float3x3 m)
     );
 }
 
+float3 StrandClampUV(float3 dir, float3 refDir, float3 worldUp, float limitUDeg, float limitVDeg)
+{
+    float3 side = cross(refDir, worldUp);
+    float sLen = length(side);
+    if (sLen < 1e-4) {
+        float3 alt = (abs(refDir.x) < 0.9) ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0);
+        side = cross(refDir, alt);
+        sLen = length(side);
+    }
+    float3 uSide = side / max(sLen, 1e-6);
+    float3 vUp = normalize(cross(uSide, refDir));
+    float along = max(1e-4, dot(dir, refDir));
+    float tanU = tan(radians(clamp(limitUDeg, 1.0, 85.0)));
+    float tanV = tan(radians(clamp(limitVDeg, 1.0, 85.0)));
+    float du = clamp(dot(dir, uSide) / along, -tanU, tanU);
+    float dv = clamp(dot(dir, vUp) / along, -tanV, tanV);
+    return normalize(refDir + uSide * du + vUp * dv);
+}
+
 void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3 headTurn, float time,
                          float dt, bool reset)
 {
@@ -820,9 +839,32 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
                 fAero += worldUp * (vFall * (2.5 + 1.8 * u) * fallDragCoeff);
             }
 
-            // Optional organic ambient breeze + smooth constant-frequency running flutter.
+            // Optional organic ambient breeze (hair) OR autonomous S-wave swimming/wagging (tail, bone_type == 7).
             float3 fWind = float3(0.0, 0.0, 0.0);
-            if (windScale > 0.001) {
+            if (cfg.bone_type == 7u) {
+                float3 sideRaw = cross(wAxis, worldUp);
+                float sideLen = length(sideRaw);
+                if (sideLen < 1e-4) {
+                    float3 alt = (abs(wAxis.x) < 0.9) ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0);
+                    sideRaw = cross(wAxis, alt);
+                    sideLen = length(sideRaw);
+                }
+                float3 uSide = sideRaw / max(sideLen, 1e-6);
+                float3 vUp = normalize(cross(uSide, wAxis));
+                if (windScale > 0.001) {
+                    float swimSpeed = max(0.2, cfg.speed);
+                    float phase = time * (2.6 * swimSpeed) + rootSeed - u * 2.6;
+                    float swayU = sin(phase) + 0.22 * sin(2.0 * phase + 0.6);
+                    float swayV = 0.24 * sin(phase * 1.5 + 1.1);
+                    float amp = windScale * (1.45 + 2.15 * u) * (0.28 + 0.72 * u);
+                    fWind += (uSide * swayU + vUp * swayV) * amp;
+                }
+                if (cfg.whip_extra > 0.001 && airSpeed > 0.4) {
+                    float flPhase = time * 8.5 + rootSeed - u * 4.5;
+                    float flMag = min(airSpeed, 8.0) * 0.28 * cfg.whip_extra * (0.20 + 0.80 * u);
+                    fWind += (uSide * sin(flPhase) + vUp * (0.4 * cos(flPhase * 1.3))) * flMag;
+                }
+            } else if (windScale > 0.001) {
                 float ph1 = time * 1.9 + rootSeed - u * 2.2;
                 float ph2 = time * 3.1 + rootSeed * 1.7 - u * 3.4;
                 float3 breeze = float3(
@@ -860,10 +902,18 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
             float3 diff = pPred - P[j];
             float d = length(diff);
             float3 dir = (d > 1e-6) ? (diff / d) : targetDir;
-            float maxCone = (j == 0)
-                ? clamp(0.72 * swingGain, 0.0, 1.05)
-                : clamp(share * (1.70 + 0.50 * u) * swingGain, 0.0, 0.48);
-            float3 clampedDir = StrandClampCone(dir, coneRef, maxCone);
+            float3 clampedDir = dir;
+            if (cfg.bone_type == 7u && cfg.head_cancel > 500.0) {
+                float limU = floor(cfg.head_cancel / 1000.0);
+                float limV = cfg.head_cancel - limU * 1000.0;
+                float segScale = (j == 0) ? 1.0 : clamp(share * 2.2, 0.35, 1.0);
+                clampedDir = StrandClampUV(dir, coneRef, worldUp, limU * segScale, limV * segScale);
+            } else {
+                float maxCone = (j == 0)
+                    ? clamp(0.72 * swingGain, 0.0, 1.05)
+                    : clamp(share * (1.70 + 0.50 * u) * swingGain, 0.0, 0.48);
+                clampedDir = StrandClampCone(dir, coneRef, maxCone);
+            }
             bool hitCone = dot(dir, clampedDir) < 0.9999;
             dir = clampedDir;
 
@@ -991,6 +1041,15 @@ void SimulateHip(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint 
 
 
 void SimulateSkirt(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b, inout float3 prev_disp, inout float3 spring_vel)
+{
+    float3 ext_f = float3(-raw_vel.x, -raw_vel.y * 0.5, -raw_vel.z) * cfg.inertia_scale;
+    float3 f = ext_f - cfg.stiff_k * prev_disp - cfg.damp_c * spring_vel;
+    spring_vel = clamp(spring_vel + f * sub_dt, -8.0, 8.0);
+    prev_disp = clamp(prev_disp + spring_vel * sub_dt, -0.8, 0.8);
+}
+
+
+void SimulateTail(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b, inout float3 prev_disp, inout float3 spring_vel)
 {
     float3 ext_f = float3(-raw_vel.x, -raw_vel.y * 0.5, -raw_vel.z) * cfg.inertia_scale;
     float3 f = ext_f - cfg.stiff_k * prev_disp - cfg.damp_c * spring_vel;
@@ -1172,7 +1231,7 @@ void main() {
         float3 v3         = s6.xyz;
 
         BoneConfig cfg = BONES(b);
-        bool world_chain = HasChainNodeState(b) && (cfg.bone_type == 3 || cfg.bone_type == 2 || cfg.bone_type == 6)
+        bool world_chain = HasChainNodeState(b) && (cfg.bone_type == 3 || cfg.bone_type == 2 || cfg.bone_type == 6 || cfg.bone_type == 7)
             && ChainSegmentCount(b, NUM_BONES) > 0;
         // Shadow draws can reach Motion before Track sees this frame's valid transform.
         if (world_chain && !CurrentObjectFrame(time)) continue;
@@ -1238,6 +1297,8 @@ void main() {
                     SimulateHairAhoge(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel, tip_disp, tip_vel, d3, v3, wave_phase);
                 }                 else if (cfg.bone_type == 6) {
                     if (HasChainNodeState(b) && ChainSegmentCount(b, NUM_BONES) > 0) { SimulateStrandNodes(cfg, b, chain_velocity, chain_head_turn, time, dt, chain_reset); } else { SimulateSkirt(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel); }
+                }                 else if (cfg.bone_type == 7) {
+                    if (HasChainNodeState(b) && ChainSegmentCount(b, NUM_BONES) > 0) { SimulateStrandNodes(cfg, b, chain_velocity, chain_head_turn, time, dt, chain_reset); } else { SimulateTail(cfg, raw_vel, time, sub_dt, b, prev_disp, spring_vel); }
                 }
 
                 prev_root = curr_root;

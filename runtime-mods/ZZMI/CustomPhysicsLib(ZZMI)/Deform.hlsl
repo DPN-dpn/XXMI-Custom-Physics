@@ -198,6 +198,12 @@ float3 ApplyDisp_Skirt(uint b, float w, float3 v_pos)
 }
 
 
+float3 ApplyDisp_Tail(uint b, float w, float3 v_pos)
+{
+    return PhysState[b * 8].xyz * (BONE_SCALE(b) * w);
+}
+
+
 float3 ApplyBoneDisplacement(uint b, float w, float3 v_pos) {
     uint bt = BONE_TYPE(b);
     if (bt == 1) return ApplyDisp_Hip(b, w, v_pos);
@@ -206,6 +212,7 @@ float3 ApplyBoneDisplacement(uint b, float w, float3 v_pos) {
     if (bt == 4) return ApplyDisp_HairBun(b, w, v_pos);
     if (bt == 5) return ApplyDisp_HairAhoge(b, w, v_pos);
     if (bt == 6) return ApplyDisp_Skirt(b, w, v_pos);
+    if (bt == 7) return ApplyDisp_Tail(b, w, v_pos);
     return ApplyDisp_Bust(b, w, v_pos);
 }
 
