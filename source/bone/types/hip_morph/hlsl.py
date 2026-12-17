@@ -19,12 +19,18 @@ void SimulateHip(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint 
         ext_force += float3(sin(sway_t) * 0.35, 0.0, cos(sway_t) * 0.60) * cfg.idle_scale;
     }
 
-    float3 stiff_vec = float3(cfg.stiff_k * 1.35, cfg.stiff_k * 2.4, cfg.stiff_k * 1.35);
-    float3 damp_vec  = float3(cfg.damp_c * 1.25,  cfg.damp_c * 1.8,  cfg.damp_c * 1.25);
+    float active_factor = saturate(length(raw_vel) / 0.18);
+    float damp_mul = 1.0 + 0.85 * (1.0 - active_factor);
+
+    float3 stiff_base = float3(cfg.stiff_k * 1.35, cfg.stiff_k * 2.4, cfg.stiff_k * 1.35);
+    float3 damp_vec   = float3(cfg.damp_c * 1.25,  cfg.damp_c * 1.8,  cfg.damp_c * 1.25) * damp_mul;
 
     [unroll]
     for (int step = 0; step < 4; step++) {
         float nonlin = 1.0 + dot(prev_disp, prev_disp) * 2200.0;
+        float kx_mul = (prev_disp.x * side_sign < 0.0) ? 2.10 : 1.0;
+        float kz_mul = (prev_disp.z < 0.0) ? 0.88 : 1.15;
+        float3 stiff_vec = float3(stiff_base.x * kx_mul, stiff_base.y, stiff_base.z * kz_mul);
         float3 accel = ext_force - (stiff_vec * nonlin) * prev_disp - damp_vec * spring_vel;
         spring_vel = clamp(spring_vel + accel * sub_dt, float3(-1.5, -0.6, -1.8), float3(1.5, 0.6, 1.8));
         prev_disp  = clamp(prev_disp + spring_vel * sub_dt, float3(-0.012, -0.002, -0.016), float3(0.012, 0.005, 0.016));

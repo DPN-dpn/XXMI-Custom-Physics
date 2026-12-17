@@ -43,12 +43,19 @@ def simulate_bust_ode(
     disp = b_st["disp"]
     vel = b_st["vel"]
 
-    for _ in range(4):
-        accel = ext_force - disp * stiff - vel * damp
+    active_factor = min(1.0, raw_vel.length / 0.18)
+    damp_eff = damp * (1.0 + 0.85 * (1.0 - active_factor))
 
-        vel.x = max(-2.5, min(2.5, vel.x + accel.x * sub_dt))
-        vel.y = max(-2.5, min(2.5, vel.y + accel.y * sub_dt))
-        vel.z = max(-2.5, min(2.5, vel.z + accel.z * sub_dt))
+    for _ in range(4):
+        kx_mul = 1.85 if (disp.x * side_sign < 0.0) else 1.0
+        kz_mul = 0.88 if (disp.z < 0.0) else 1.15
+        accel_x = ext_force.x - disp.x * (stiff * kx_mul) - vel.x * damp_eff
+        accel_y = ext_force.y - disp.y * stiff - vel.y * damp_eff
+        accel_z = ext_force.z - disp.z * (stiff * kz_mul) - vel.z * damp_eff
+
+        vel.x = max(-2.5, min(2.5, vel.x + accel_x * sub_dt))
+        vel.y = max(-2.5, min(2.5, vel.y + accel_y * sub_dt))
+        vel.z = max(-2.5, min(2.5, vel.z + accel_z * sub_dt))
 
         disp.x = max(-0.035, min(0.035, disp.x + vel.x * sub_dt))
         disp.y = max(-0.035, min(0.035, disp.y + vel.y * sub_dt))

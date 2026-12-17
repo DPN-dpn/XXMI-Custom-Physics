@@ -36,6 +36,7 @@ def main():
             if game == "ZZMI":
                 track = "#define XXMI_TRACK_OBJECT_FRAME 1\n" + track
             (output / "Track.hlsl").write_text(track, encoding="utf-8")
+            clear_gfx = "vs = null\nps = null\nhs = null\nds = null\ngs = null\n"
             extra_ini = ""
             if game == "SRMI":
                 stages_56 = srmi.export_vertex_physics_config_srmi(None, 0, 0, props, vertex_stride=56)
@@ -43,10 +44,10 @@ def main():
                     (output / f"{name}.hlsl").write_text(source, encoding="utf-8")
                 (output / "Track56.hlsl").write_text("#define XXMI_VERTEX_STRIDE_56 1\n" + track, encoding="utf-8")
                 extra_ini = (
-                    "\n[CustomShaderTrack56]\ncs = Track56.hlsl\nDispatch = 1, 1, 1\n\n"
-                    "[CustomShaderMotion56]\ncs = Motion56.hlsl\nDispatch = 1, 1, 1\n\n"
-                    f"[CustomShaderDeform56]\ncs = Deform56.hlsl\nDispatch = {shared.DEFORM_GROUPS}, 1, 1\n"
-                    "\n[CustomShaderTravel]\ncs = Travel.hlsl\ncs-cb12 = ref vs-cb2\n"
+                    f"\n[CustomShaderTrack56]\ncs = Track56.hlsl\n{clear_gfx}Dispatch = 1, 1, 1\n\n"
+                    f"[CustomShaderMotion56]\ncs = Motion56.hlsl\n{clear_gfx}Dispatch = 1, 1, 1\n\n"
+                    f"[CustomShaderDeform56]\ncs = Deform56.hlsl\n{clear_gfx}Dispatch = {shared.DEFORM_GROUPS}, 1, 1\n"
+                    f"\n[CustomShaderTravel]\ncs = Travel.hlsl\n{clear_gfx}cs-cb12 = ref vs-cb2\n"
                     "cs-cb13 = ref vs-cb1\ncs-t120 = IniParams\nDispatch = 1, 1, 1\n"
                 )
             (output / "Runtime.ini").write_text(
@@ -56,9 +57,9 @@ def main():
                 "global persist $enable = 1\n"
                 "global $last_toggle_time = -1\n\n"
                 f"{shared.toggle_runtime_ini()}\n"
-                "[CustomShaderTrack]\ncs = Track.hlsl\nDispatch = 1, 1, 1\n\n"
-                "[CustomShaderMotion]\ncs = Motion.hlsl\nDispatch = 1, 1, 1\n\n"
-                f"[CustomShaderDeform]\ncs = Deform.hlsl\nDispatch = {shared.DEFORM_GROUPS}, 1, 1\n{extra_ini}",
+                f"[CustomShaderTrack]\ncs = Track.hlsl\n{clear_gfx}Dispatch = 1, 1, 1\n\n"
+                f"[CustomShaderMotion]\ncs = Motion.hlsl\n{clear_gfx}Dispatch = 1, 1, 1\n\n"
+                f"[CustomShaderDeform]\ncs = Deform.hlsl\n{clear_gfx}Dispatch = {shared.DEFORM_GROUPS}, 1, 1\n{extra_ini}",
                 encoding="utf-8",
             )
     finally:

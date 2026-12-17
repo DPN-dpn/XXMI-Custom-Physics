@@ -31,16 +31,21 @@ def simulate_hip_ode(
     disp = b_st["disp"]
     vel = b_st["vel"]
 
+    active_factor = min(1.0, raw_vel.length / 0.18)
+    damp_mul = 1.0 + 0.85 * (1.0 - active_factor)
+
     stiff_base = stiff * 1.35
-    damp_base = damp * 1.25
+    damp_base = damp * 1.25 * damp_mul
     stiff_y = stiff * 2.4
-    damp_y = damp * 1.8
+    damp_y = damp * 1.8 * damp_mul
 
     for _ in range(4):
         nonlin = 1.0 + disp.length_squared * 2200.0
-        accel_x = ext_force.x - disp.x * (stiff_base * nonlin) - vel.x * damp_base
+        kx_mul = 2.10 if (disp.x * side_sign < 0.0) else 1.0
+        kz_mul = 0.88 if (disp.z < 0.0) else 1.15
+        accel_x = ext_force.x - disp.x * (stiff_base * kx_mul * nonlin) - vel.x * damp_base
         accel_y = ext_force.y - disp.y * (stiff_y * nonlin) - vel.y * damp_y
-        accel_z = ext_force.z - disp.z * (stiff_base * nonlin) - vel.z * damp_base
+        accel_z = ext_force.z - disp.z * (stiff_base * kz_mul * nonlin) - vel.z * damp_base
 
         vel.x = max(-1.5, min(1.5, vel.x + accel_x * sub_dt))
         vel.y = max(-0.6, min(0.6, vel.y + accel_y * sub_dt))

@@ -105,9 +105,15 @@ void SimulateBust(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint
         ext_force += float3(0.0, sin(breath_t) * 1.5, cos(breath_t) * 1.0) * cfg.idle_scale;
     }
 
+    float active_factor = saturate(length(raw_vel) / 0.18);
+    float damp_eff = cfg.damp_c * (1.0 + 0.85 * (1.0 - active_factor));
+
     [unroll]
     for (int step = 0; step < 4; step++) {
-        float3 accel = ext_force - cfg.stiff_k * prev_disp - cfg.damp_c * spring_vel;
+        float kx_mul = (prev_disp.x * cfg.side_sign < 0.0) ? 1.85 : 1.0;
+        float kz_mul = (prev_disp.z < 0.0) ? 0.88 : 1.15;
+        float3 stiff_vec = float3(cfg.stiff_k * kx_mul, cfg.stiff_k, cfg.stiff_k * kz_mul);
+        float3 accel = ext_force - stiff_vec * prev_disp - damp_eff * spring_vel;
         spring_vel = clamp(spring_vel + accel * sub_dt, -2.5, 2.5);
         prev_disp = clamp(prev_disp + spring_vel * sub_dt, -0.035, 0.035);
     }
@@ -960,12 +966,18 @@ void SimulateHip(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint 
         ext_force += float3(sin(sway_t) * 0.35, 0.0, cos(sway_t) * 0.60) * cfg.idle_scale;
     }
 
-    float3 stiff_vec = float3(cfg.stiff_k * 1.35, cfg.stiff_k * 2.4, cfg.stiff_k * 1.35);
-    float3 damp_vec  = float3(cfg.damp_c * 1.25,  cfg.damp_c * 1.8,  cfg.damp_c * 1.25);
+    float active_factor = saturate(length(raw_vel) / 0.18);
+    float damp_mul = 1.0 + 0.85 * (1.0 - active_factor);
+
+    float3 stiff_base = float3(cfg.stiff_k * 1.35, cfg.stiff_k * 2.4, cfg.stiff_k * 1.35);
+    float3 damp_vec   = float3(cfg.damp_c * 1.25,  cfg.damp_c * 1.8,  cfg.damp_c * 1.25) * damp_mul;
 
     [unroll]
     for (int step = 0; step < 4; step++) {
         float nonlin = 1.0 + dot(prev_disp, prev_disp) * 2200.0;
+        float kx_mul = (prev_disp.x * side_sign < 0.0) ? 2.10 : 1.0;
+        float kz_mul = (prev_disp.z < 0.0) ? 0.88 : 1.15;
+        float3 stiff_vec = float3(stiff_base.x * kx_mul, stiff_base.y, stiff_base.z * kz_mul);
         float3 accel = ext_force - (stiff_vec * nonlin) * prev_disp - damp_vec * spring_vel;
         spring_vel = clamp(spring_vel + accel * sub_dt, float3(-1.5, -0.6, -1.8), float3(1.5, 0.6, 1.8));
         prev_disp  = clamp(prev_disp + spring_vel * sub_dt, float3(-0.012, -0.002, -0.016), float3(0.012, 0.005, 0.016));
@@ -1274,6 +1286,26 @@ SimulateHairStrand(cfg, raw_vel, time, sub_dt, b, -raw_vel / max(root_speed, 1e-
                 }
             }
 
+            if (!all(isfinite(prev_disp)) || !all(isfinite(spring_vel)) || length(prev_disp) > 2.0) {
+                prev_disp = float3(0.0, 0.0, 0.0);
+                spring_vel = float3(0.0, 0.0, 0.0);
+            }
+            if (!all(isfinite(tip_disp)) || !all(isfinite(tip_vel))) {
+                tip_disp = float3(0.0, 0.0, 0.0);
+                tip_vel = float3(0.0, 0.0, 0.0);
+            }
+            if (!all(isfinite(d3)) || !all(isfinite(v3))) {
+                d3 = float3(0.0, 0.0, 0.0);
+                v3 = float3(0.0, 0.0, 0.0);
+            }
+            if (!isfinite(wave_phase)) {
+                wave_phase = 0.0;
+            }
+            if (!all(isfinite(prev_root))) {
+                prev_root = float3(0.0, 0.0, 0.0);
+                init_flag = 0.0;
+            }
+
             PhysState[base_idx + 0] = float4(prev_disp, wave_phase);
             PhysState[base_idx + 1] = float4(spring_vel, prev_time);
             PhysState[base_idx + 2] = float4(prev_root, init_flag);
@@ -1306,6 +1338,15 @@ void BlendMorphSwing(uint bone, float weight, float3 drive, inout float4 real, i
     float4 rotation = normalize(float4(cross(axis.xyz, target), 1.0 + dot(axis.xyz, target)));
     real += weight * (rotation - float4(0, 0, 0, 1));
     dual.xyz += weight * cross(frame.xyz, rotation.xyz);
+}
+
+float3 MorphSquashOffset(uint bone, float weight, float3 drive, float3 pos)
+{
+    float4 frame = MorphFrames[1 + bone * 2];
+    float sz = 1.0 + clamp(-drive.z * 1.4, -0.045, 0.045);
+    float sxy = rsqrt(max(sz, 0.5));
+    float3 rel = pos - frame.xyz;
+    return rel * (float3(sxy, sxy, sz) - 1.0) * weight;
 }
 
 float3 RotateMorphVector(float3 direction, float4 q)
@@ -1465,7 +1506,11 @@ void DeformVertex(uint i) {
             } else if (chain_count > 0 && ChainNodesReady(b)) {
                 total_disp += RigidChainDisplacement(b, chain_count, w);
             } else if (has_frames && MorphFrames[1 + b * 2].w > 1e-5) {
-                BlendMorphSwing(b, w, ApplyBoneDisplacement(b, 1.0, v.position), morph_real, morph_dual);
+                float3 morph_drive = ApplyBoneDisplacement(b, 1.0, v.position);
+                BlendMorphSwing(b, w, morph_drive, morph_real, morph_dual);
+                if (!rigid) {
+                    total_disp += MorphSquashOffset(b, w, morph_drive, v.position);
+                }
             } else {
                 total_disp += ApplyBoneDisplacement(b, w, v.position);
             }
@@ -1485,6 +1530,9 @@ void DeformVertex(uint i) {
 
         if (!rigid) {
             v.normal = normalize(v.normal + total_disp * 2.5);
+        }
+        if (!all(isfinite(v.position)) || !all(isfinite(v.normal))) {
+            v = BaseMesh[i];
         }
     }
 

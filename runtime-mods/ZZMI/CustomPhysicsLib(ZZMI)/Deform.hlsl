@@ -233,6 +233,15 @@ void BlendMorphSwing(uint bone, float weight, float3 drive, inout float4 real, i
     dual.xyz += weight * cross(frame.xyz, rotation.xyz);
 }
 
+float3 MorphSquashOffset(uint bone, float weight, float3 drive, float3 pos)
+{
+    float4 frame = MorphFrames[1 + bone * 2];
+    float sz = 1.0 + clamp(-drive.z * 1.4, -0.045, 0.045);
+    float sxy = rsqrt(max(sz, 0.5));
+    float3 rel = pos - frame.xyz;
+    return rel * (float3(sxy, sxy, sz) - 1.0) * weight;
+}
+
 float3 RotateMorphVector(float3 direction, float4 q)
 {
     return direction + 2.0 * cross(q.xyz, cross(q.xyz, direction) + q.w * direction);
@@ -390,7 +399,11 @@ void DeformVertex(uint i) {
             } else if (chain_count > 0 && ChainNodesReady(b)) {
                 total_disp += RigidChainDisplacement(b, chain_count, w);
             } else if (has_frames && MorphFrames[1 + b * 2].w > 1e-5) {
-                BlendMorphSwing(b, w, ApplyBoneDisplacement(b, 1.0, v.position), morph_real, morph_dual);
+                float3 morph_drive = ApplyBoneDisplacement(b, 1.0, v.position);
+                BlendMorphSwing(b, w, morph_drive, morph_real, morph_dual);
+                if (!rigid) {
+                    total_disp += MorphSquashOffset(b, w, morph_drive, v.position);
+                }
             } else {
                 total_disp += ApplyBoneDisplacement(b, w, v.position);
             }
@@ -412,6 +425,9 @@ void DeformVertex(uint i) {
 
         if (!rigid) {
             v.normal = normalize(v.normal + final_disp * 2.5);
+        }
+        if (!all(isfinite(v.position)) || !all(isfinite(v.normal))) {
+            v = BaseMesh[i];
         }
     }
 

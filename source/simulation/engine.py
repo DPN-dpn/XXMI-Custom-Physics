@@ -184,7 +184,7 @@ def _step_preview_ode(t, props, active_bones):
     return disps_out
 
 
-def _rotated_preview_positions(obj, indices, base_coords, weights, transforms):
+def _rotated_preview_positions(obj, indices, base_coords, weights, transforms, squash_params=None, rigid_flags=None):
     local = np.asarray([base_coords[i] for i in indices], dtype=np.float64)
     to_world = np.asarray(obj.matrix_world)
     to_local = np.asarray(obj.matrix_world.inverted_safe())
@@ -195,6 +195,20 @@ def _rotated_preview_positions(obj, indices, base_coords, weights, transforms):
     ])
     weights_matrix[weights_matrix <= 1e-4] = 0
     deformed = deform_positions(world, weights_matrix, list(transforms.values()))
+    if squash_params:
+        non_rigid = (
+            np.asarray([0.0 if rigid_flags[i] else 1.0 for i in indices], dtype=np.float64)[:, None]
+            if rigid_flags is not None else 1.0
+        )
+        squash = np.zeros_like(world)
+        for col, name in enumerate(transforms):
+            sp = squash_params.get(name)
+            if sp is None:
+                continue
+            root_w, scale_delta = sp
+            w_col = weights_matrix[:, col : col + 1]
+            squash += (world - root_w) * scale_delta * w_col
+        deformed = deformed + squash * non_rigid
     return deformed @ to_local[:3, :3].T + to_local[:3, 3]
 
 
@@ -241,9 +255,16 @@ def preview_frame_handler(scene, depsgraph=None):
 
     max_disp = max_disp_scale * max_strength
     transforms = {}
+    squash_params = {}
     for name, points in _PREVIEW_CACHE.get("morph_frames", {}).items():
-        drive = np.asarray(disps_by_bone[name])
-        transforms[name] = swing_transform(swing_frame(points), drive * bone_meta[name]["scale"])
+        drive = np.asarray(disps_by_bone[name], dtype=np.float64) * bone_meta[name]["scale"]
+        transforms[name] = swing_transform(swing_frame(points), drive)
+        sz = 1.0 + max(-0.045, min(0.045, -float(drive[2]) * 1.4))
+        sxy = 1.0 / math.sqrt(max(sz, 0.5))
+        squash_params[name] = (
+            np.asarray(points[0], dtype=np.float64),
+            np.array([sxy - 1.0, sxy - 1.0, sz - 1.0], dtype=np.float64),
+        )
 
     chains = _PREVIEW_CACHE.get("chains", {})
     chain_states = {}
@@ -335,6 +356,7 @@ def preview_frame_handler(scene, depsgraph=None):
 
         rotated = _rotated_preview_positions(
             obj, active_indices, base_coords, weights_by_bone, transforms,
+            squash_params=squash_params, rigid_flags=odata["rigid_flags"],
         ) if transforms and len(active_indices) else None
         for offset, i in enumerate(active_indices):
             base_co = Vector(rotated[offset]) if rotated is not None else base_coords[i]

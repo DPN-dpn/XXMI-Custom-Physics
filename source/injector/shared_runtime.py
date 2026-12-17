@@ -392,6 +392,15 @@ void BlendMorphSwing(uint bone, float weight, float3 drive, inout float4 real, i
     dual.xyz += weight * cross(frame.xyz, rotation.xyz);
 }
 
+float3 MorphSquashOffset(uint bone, float weight, float3 drive, float3 pos)
+{
+    float4 frame = MorphFrames[1 + bone * 2];
+    float sz = 1.0 + clamp(-drive.z * 1.4, -0.045, 0.045);
+    float sxy = rsqrt(max(sz, 0.5));
+    float3 rel = pos - frame.xyz;
+    return rel * (float3(sxy, sxy, sz) - 1.0) * weight;
+}
+
 float3 RotateMorphVector(float3 direction, float4 q)
 {
     return direction + 2.0 * cross(q.xyz, cross(q.xyz, direction) + q.w * direction);

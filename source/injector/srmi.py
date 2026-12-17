@@ -233,6 +233,26 @@ void UpdateMotion() {{
                 }}
             }}
 
+            if (!all(isfinite(prev_disp)) || !all(isfinite(spring_vel)) || length(prev_disp) > 2.0) {{
+                prev_disp = float3(0.0, 0.0, 0.0);
+                spring_vel = float3(0.0, 0.0, 0.0);
+            }}
+            if (!all(isfinite(tip_disp)) || !all(isfinite(tip_vel))) {{
+                tip_disp = float3(0.0, 0.0, 0.0);
+                tip_vel = float3(0.0, 0.0, 0.0);
+            }}
+            if (!all(isfinite(d3)) || !all(isfinite(v3))) {{
+                d3 = float3(0.0, 0.0, 0.0);
+                v3 = float3(0.0, 0.0, 0.0);
+            }}
+            if (!isfinite(wave_phase)) {{
+                wave_phase = 0.0;
+            }}
+            if (!all(isfinite(prev_root))) {{
+                prev_root = float3(0.0, 0.0, 0.0);
+                init_flag = 0.0;
+            }}
+
             PhysState[base_idx + 0] = float4(prev_disp, wave_phase);
             PhysState[base_idx + 1] = float4(spring_vel, prev_time);
             PhysState[base_idx + 2] = float4(prev_root, init_flag);
@@ -270,7 +290,11 @@ void DeformVertex(uint i) {{
             }} else if (chain_count > 0 && ChainNodesReady(b)) {{
                 total_disp += RigidChainDisplacement(b, chain_count, w);
             }} else if (has_frames && MorphFrames[1 + b * 2].w > 1e-5) {{
-                BlendMorphSwing(b, w, ApplyBoneDisplacement(b, 1.0, v.position), morph_real, morph_dual);
+                float3 morph_drive = ApplyBoneDisplacement(b, 1.0, v.position);
+                BlendMorphSwing(b, w, morph_drive, morph_real, morph_dual);
+                if (!rigid) {{
+                    total_disp += MorphSquashOffset(b, w, morph_drive, v.position);
+                }}
             }} else {{
                 total_disp += ApplyBoneDisplacement(b, w, v.position);
             }}
@@ -290,6 +314,9 @@ void DeformVertex(uint i) {{
 
         if (!rigid) {{
             v.normal = normalize(v.normal + total_disp * 2.5);
+        }}
+        if (!all(isfinite(v.position)) || !all(isfinite(v.normal))) {{
+            v = BaseMesh[i];
         }}
     }}
 

@@ -20,9 +20,15 @@ void SimulateBust(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint
         ext_force += float3(0.0, sin(breath_t) * 1.5, cos(breath_t) * 1.0) * cfg.idle_scale;
     }
 
+    float active_factor = saturate(length(raw_vel) / 0.18);
+    float damp_eff = cfg.damp_c * (1.0 + 0.85 * (1.0 - active_factor));
+
     [unroll]
     for (int step = 0; step < 4; step++) {
-        float3 accel = ext_force - cfg.stiff_k * prev_disp - cfg.damp_c * spring_vel;
+        float kx_mul = (prev_disp.x * cfg.side_sign < 0.0) ? 1.85 : 1.0;
+        float kz_mul = (prev_disp.z < 0.0) ? 0.88 : 1.15;
+        float3 stiff_vec = float3(cfg.stiff_k * kx_mul, cfg.stiff_k, cfg.stiff_k * kz_mul);
+        float3 accel = ext_force - stiff_vec * prev_disp - damp_eff * spring_vel;
         spring_vel = clamp(spring_vel + accel * sub_dt, -2.5, 2.5);
         prev_disp = clamp(prev_disp + spring_vel * sub_dt, -0.035, 0.035);
     }

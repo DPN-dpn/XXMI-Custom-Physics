@@ -297,6 +297,11 @@ void main()
             velocity = lerp(PhysState[slot + 7].xyz, velocity, alpha);
             angularVelocity = lerp(PhysState[slot + 8].xyz, angularVelocity, alpha);
         }
+        if (!all(isfinite(velocity)) || !all(isfinite(angularVelocity))) {
+            velocity = 0;
+            angularVelocity = 0;
+            valid = false;
+        }
     }
 
     PhysState[slot] = float4(time, dt, valid ? 1 : 0, 1);
