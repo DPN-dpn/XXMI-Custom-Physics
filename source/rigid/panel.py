@@ -13,7 +13,7 @@ class XXMI_PHYS_PT_rigid(bpy.types.Panel):
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw_header(self, context):
-        self.layout.label(text="2. 강체 설정", icon='PINNED')
+        self.layout.label(text="강체 설정", icon='PINNED')
 
     def draw(self, context):
         layout = self.layout

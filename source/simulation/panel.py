@@ -14,7 +14,7 @@ class XXMI_PHYS_PT_simulation(bpy.types.Panel):
 
     def draw_header(self, context):
         layout = self.layout
-        layout.label(text="3. 물리 파라미터 & 프리뷰", icon='PHYSICS')
+        layout.label(text="물리 파라미터 & 프리뷰", icon='PHYSICS')
 
     def draw(self, context):
         layout = self.layout

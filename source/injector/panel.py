@@ -13,7 +13,7 @@ class XXMI_PHYS_PT_injector(bpy.types.Panel):
 
     def draw_header(self, context):
         layout = self.layout
-        layout.label(text="4. 모드에 물리 주입", icon='SHADERFX')
+        layout.label(text="모드에 물리 주입", icon='SHADERFX')
 
     def draw(self, context):
         layout = self.layout
@@ -46,7 +46,6 @@ class XXMI_PHYS_PT_injector(bpy.types.Panel):
         col.label(text=f"{props.target_game} 공용 물리 라이브러리 설치 필요", icon="INFO")
 
         col.separator()
-        col.prop(props, "enable_hair_body_collision")
         col.prop(props, "debug_mode")
         if props.debug_mode:
             box = layout.box()

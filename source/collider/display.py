@@ -7,6 +7,53 @@ from mathutils import Vector
 
 _draw_handle = None
 _shader = None
+_AUTO_COLLIDER_CACHE = []
+
+
+def clear_auto_colliders():
+    _AUTO_COLLIDER_CACHE.clear()
+
+
+def refresh_auto_colliders(context):
+    """Recompute auto hair-body collision spheres and cache them for viewport drawing."""
+    _AUTO_COLLIDER_CACHE.clear()
+    scene = getattr(context, "scene", None)
+    props = getattr(scene, "xxmi_custom_physics_props", None) if scene else None
+    if not props or not getattr(props, "enable_hair_body_collision", True):
+        return 0
+    try:
+        from ..bone.data import physical_bone_items
+        from ..bone.frames import authored_chains
+        from ..core.hair_colliders import fit_hair_colliders
+
+        active_bones = [it.name for it in physical_bone_items(props) if it.name.strip()]
+        if not active_bones:
+            return 0
+        chains = authored_chains(props, active_bones)
+        if not chains:
+            return 0
+        spheres = fit_hair_colliders(context, props, chains)
+        _AUTO_COLLIDER_CACHE.extend(spheres)
+    except Exception:
+        return 0
+    return len(_AUTO_COLLIDER_CACHE)
+
+
+def sphere_wire(center, radius):
+    """Return pairs of vertices for 3 orthogonal great circles (XY, YZ, XZ)."""
+    c = Vector(center)
+    r = float(radius)
+    lines = []
+    steps = 24
+    for i in range(steps):
+        a0 = i * math.tau / steps
+        a1 = ((i + 1) % steps) * math.tau / steps
+        c0, s0 = math.cos(a0) * r, math.sin(a0) * r
+        c1, s1 = math.cos(a1) * r, math.sin(a1) * r
+        lines.extend((c + Vector((c0, s0, 0.0)), c + Vector((c1, s1, 0.0))))
+        lines.extend((c + Vector((0.0, c0, s0)), c + Vector((0.0, c1, s1))))
+        lines.extend((c + Vector((c0, 0.0, s0)), c + Vector((c1, 0.0, s1))))
+    return lines
 
 
 def capsule_wire(start, end, radius):
@@ -46,11 +93,21 @@ def draw():
     if not props or space is None or not space.overlay.show_overlays:
         return
     items = getattr(props, "body_colliders", ())
-    if not items:
+    show_auto = bool(
+        getattr(props, "enable_hair_body_collision", True)
+        and getattr(props, "show_auto_collider_gizmo", False)
+        and _AUTO_COLLIDER_CACHE
+    )
+    if not items and not show_auto:
         return
     active = getattr(props, "body_collider_index", -1)
-    colors = ((0.13, 0.75, 0.86, 1.0), (1.0, 0.61, 0.17, 1.0), (0.57, 0.57, 0.57, 1.0))
-    lines = [[], [], []]
+    colors = (
+        (0.13, 0.75, 0.86, 1.0),
+        (1.0, 0.61, 0.17, 1.0),
+        (0.57, 0.57, 0.57, 1.0),
+        (0.25, 0.90, 0.45, 0.85),
+    )
+    lines = [[], [], [], []]
     for i, item in enumerate(items):
         handle = item.handle
         if not handle or not handle.visible_get(view_layer=context.view_layer, viewport=space):
@@ -60,6 +117,9 @@ def draw():
             continue
         kind = 2 if not item.enabled else int(i == active)
         lines[kind].extend(capsule_wire(*endpoints, item.radius))
+    if show_auto:
+        for cx, cy, cz, r in _AUTO_COLLIDER_CACHE:
+            lines[3].extend(sphere_wire((cx, cy, cz), r))
     if not any(lines):
         return
 

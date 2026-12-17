@@ -13,7 +13,7 @@ class XXMI_PHYS_PT_bone(bpy.types.Panel):
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw_header(self, context):
-        self.layout.label(text="1. 물리 본 & 영역 설정", icon='BONE_DATA')
+        self.layout.label(text="물리 본 & 영역 설정", icon='BONE_DATA')
 
     def draw(self, context):
         layout = self.layout

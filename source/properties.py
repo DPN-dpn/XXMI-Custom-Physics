@@ -119,6 +119,21 @@ def on_show_envelope_update(self, context):
         pass
 
 
+def on_show_auto_collider_update(self, context):
+    try:
+        from .collider.display import refresh_auto_colliders, clear_auto_colliders
+        if self.show_auto_collider_gizmo and self.enable_hair_body_collision:
+            refresh_auto_colliders(context)
+        else:
+            clear_auto_colliders()
+        if context and context.screen:
+            for area in context.screen.areas:
+                if area.type == 'VIEW_3D':
+                    area.tag_redraw()
+    except Exception:
+        pass
+
+
 class XXMI_PG_bone_item(bpy.types.PropertyGroup):
     """개별 물리/모핑 본을 독립 슬롯으로 관리하며 고유한 가중치 및 파라미터를 보관합니다."""
     name: bpy.props.StringProperty(
@@ -581,7 +596,15 @@ class XXMI_PG_custom_physics_props(bpy.types.PropertyGroup):
     enable_hair_body_collision: bpy.props.BoolProperty(
         name="헤어-바디 충돌 판정",
         description="머리카락이 몸통·머리·어깨를 뚫지 않도록 충돌 구체를 생성해 프리뷰와 인게임 물리에 적용합니다",
-        default=True
+        default=True,
+        update=on_show_auto_collider_update
+    )
+
+    show_auto_collider_gizmo: bpy.props.BoolProperty(
+        name="뷰포트 자동 충돌 구체 표시",
+        description="자동 생성된 헤어-바디 충돌 구체의 위치와 크기를 3D 뷰포트에 연두색 와이어프레임으로 표시합니다",
+        default=False,
+        update=on_show_auto_collider_update
     )
 
     body_colliders: bpy.props.CollectionProperty(

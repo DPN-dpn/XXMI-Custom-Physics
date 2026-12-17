@@ -8,6 +8,8 @@ class XXMI_UL_body_colliders(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         if self.layout_type in {"DEFAULT", "COMPACT"}:
             row = layout.row(align=True)
+            row.use_property_split = False
+            row.use_property_decorate = False
             row.prop(item, "enabled", text="")
             row.prop(item, "name", text="", emboss=False, icon="MESH_CAPSULE")
         elif self.layout_type == "GRID":
@@ -26,7 +28,7 @@ class XXMI_PHYS_PT_colliders(bpy.types.Panel):
     bl_options = {"DEFAULT_CLOSED"}
 
     def draw_header(self, context):
-        self.layout.label(text="신체 충돌 캡슐 (치마·헤어 관통 방지)", icon="MESH_CAPSULE")
+        self.layout.label(text="신체 충돌 설정", icon="MESH_CAPSULE")
 
     def draw(self, context):
         layout = self.layout
@@ -35,17 +37,29 @@ class XXMI_PHYS_PT_colliders(bpy.types.Panel):
         draw_help_button(
             layout,
             (
-                "[신체 충돌 캡슐 가이드]\n\n"
-                "• 치마가 허벅지를 뚫거나, 머리카락/꼬리가 팔·몸통을 관통할 때 신체 충돌 캡슐을 추가합니다.\n"
+                "[신체 충돌 설정 가이드]\n\n"
+                "• [헤어-바디 자동 충돌 판정]: 비-헤어 메쉬에서 머리·목·척추 충돌 구체를 자동 생성해 헤어가 몸통을 뚫지 않게 합니다.\n"
+                "• [수동 신체 충돌 캡슐]: 치마 허벅지 충돌이나, 자동 충돌이 못 막는 팔·어깨·가슴 장식 관통을 직접 보강할 때 사용합니다.\n"
                 "• 메쉬 편집 모드에서 정점 2개를 선택하고 [+]를 누르면 두 정점을 가로지르는 캡슐이 생성됩니다.\n"
                 "• 생성된 캡슐 핸들(Empty)은 뷰포트에서 자유롭게 이동·회전할 수 있으며 반경과 축 길이도 조절할 수 있습니다.\n"
-                "• 인게임에서는 처음 지정한 기준 정점 2개의 움직임을 따라갑니다. 기준 정점만 바꾸고 싶으면 [기준 정점 두 개 재지정]을 사용하세요.\n"
-                "• 치마 물리에서는 좌·우 허벅지 캡슐을 지정하면 다리를 들 때 치마가 자연스럽게 열립니다."
+                "• 인게임에서는 수동 캡슐이 최우선 적용되고 남은 슬롯(총 12개)에 자동 충돌 구체가 채워집니다."
             ),
         )
 
-        layout.use_property_split = True
+        layout.use_property_split = False
         layout.use_property_decorate = False
+
+        box_auto = layout.box()
+        box_auto.use_property_split = False
+        box_auto.use_property_decorate = False
+        box_auto.prop(props, "enable_hair_body_collision", text="헤어-바디 자동 충돌 판정")
+        row_vis = box_auto.row(align=True)
+        row_vis.enabled = bool(props.enable_hair_body_collision)
+        row_vis.prop(props, "show_auto_collider_gizmo", text="뷰포트 자동 충돌 범위 표시")
+        row_vis.operator("object.xxmi_refresh_auto_colliders", text="", icon="FILE_REFRESH")
+
+        layout.separator()
+        layout.label(text="수동 신체 충돌 캡슐:", icon="MESH_CAPSULE")
 
         row = layout.row()
         row.template_list(

@@ -111,10 +111,32 @@ class XXMI_OT_body_collider_remove(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class XXMI_OT_refresh_auto_colliders(bpy.types.Operator):
+    bl_idname = "object.xxmi_refresh_auto_colliders"
+    bl_label = "자동 충돌 범위 새로고침"
+    bl_description = "현재 메쉬와 헤어 본 기준으로 자동 충돌 구체를 다시 계산해 뷰포트에 표시합니다"
+
+    def execute(self, context):
+        from .display import refresh_auto_colliders
+
+        props = context.scene.xxmi_custom_physics_props
+        props.show_auto_collider_gizmo = True
+        count = refresh_auto_colliders(context)
+        for area in context.screen.areas:
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
+        if count > 0:
+            self.report({"INFO"}, f"자동 충돌 구체 {count}개를 뷰포트에 표시했습니다.")
+        else:
+            self.report({"WARNING"}, "표시할 자동 충돌 구체가 없습니다. 먼저 헤어 본(갈래형·와이드)을 생성해주세요.")
+        return {"FINISHED"}
+
+
 classes = (
     XXMI_OT_body_collider_add,
     XXMI_OT_body_collider_rebind,
     XXMI_OT_body_collider_remove,
+    XXMI_OT_refresh_auto_colliders,
 )
 
 
