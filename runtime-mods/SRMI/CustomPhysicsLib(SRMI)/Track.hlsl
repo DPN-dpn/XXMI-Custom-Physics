@@ -16,25 +16,48 @@ Texture1D<float4> IniParams : register(t120);
 RWStructuredBuffer<float4> PhysState : register(u6);
 
 cbuffer ObjectFrame : register(b13) {
-    float4 ObjectToWorld[4];
-    float4 WorldToObject[4];
+    float4 ObjectSlots[128];
 };
 
 #ifdef XXMI_TRACK_OBJECT_FRAME
-void TrackObjectFrame(uint slot, float time)
+bool ComputeLiveUp(uint anchorCount, uint vertexCount, out float3 liveUp)
 {
-    uint size, stride;
-    PhysState.GetDimensions(size, stride);
-    if (size < slot + 9)
-        return;
+    liveUp = float3(0.0, 0.0, 1.0);
+    uint restCount, restStride;
+    RestMesh.GetDimensions(restCount, restStride);
+    if (anchorCount < 6)
+        return false;
+    uint3 ids = uint3(Anchors[3], Anchors[4], Anchors[5]);
+    if (any(ids >= min(vertexCount, restCount)))
+        return false;
+    float3 edge = LiveMesh[ids.y].position - LiveMesh[ids.x].position;
+    float3 side = LiveMesh[ids.z].position - LiveMesh[ids.x].position;
+    float3 restEdge = RestMesh[ids.y].position - RestMesh[ids.x].position;
+    float3 restSide = RestMesh[ids.z].position - RestMesh[ids.x].position;
+    float3 normal = cross(edge, side);
+    float3 restNormal = cross(restEdge, restSide);
+    if (!all(isfinite(edge + side)) || dot(restNormal, restNormal) < 1e-10 || dot(normal, normal) < 1e-10)
+        return false;
+    float3 lx = normalize(edge);
+    float3 lz = normalize(normal);
+    float3 ly = cross(lz, lx);
+    float3 rx = normalize(restEdge);
+    float3 rz = normalize(restNormal);
+    float3 ry = cross(rz, rx);
+    float3x3 restBasis = float3x3(rx, ry, rz);
+    float3x3 liveBasis = float3x3(lx, ly, lz);
+    liveUp = normalize(mul(mul(float3(0.0, 0.0, 1.0), transpose(restBasis)), liveBasis));
+    return all(isfinite(liveUp));
+}
 
-    float4 last = PhysState[slot];
-    float dt = time - last.x;
-
-    float4x4 world = float4x4(ObjectToWorld[0], ObjectToWorld[1], ObjectToWorld[2], ObjectToWorld[3]);
-    float4x4 inverse = float4x4(WorldToObject[0], WorldToObject[1], WorldToObject[2], WorldToObject[3]);
+bool ValidateObjectSlot(uint baseRow, out float4x4 world, out float4x4 inverse, out bool identityTail)
+{
+    world = float4x4(ObjectSlots[baseRow + 0], ObjectSlots[baseRow + 1],
+                     ObjectSlots[baseRow + 2], ObjectSlots[baseRow + 3]);
+    inverse = float4x4(ObjectSlots[baseRow + 4], ObjectSlots[baseRow + 5],
+                       ObjectSlots[baseRow + 6], ObjectSlots[baseRow + 7]);
     // Some passes carry the character transform followed by identity rather than its inverse.
-    bool identityTail = true;
+    identityTail = true;
     [unroll]
     for (uint row = 0; row < 4; ++row)
         identityTail = identityTail && all(abs(inverse[row] - float4(row==0,row==1,row==2,row==3)) < 0.0001);
@@ -47,16 +70,58 @@ void TrackObjectFrame(uint slot, float time)
     float4x4 product = mul(world, inverse);
     bool valid = all(isfinite(world[3])) && abs(world[3].w - 1) < 0.001;
     [unroll]
-    for (uint row = 0; row < 4; ++row) {
-        float4 identityRow = float4(row == 0, row == 1, row == 2, row == 3);
-        valid = valid && all(isfinite(world[row])) && all(isfinite(product[row])) &&
-            all(abs(product[row] - identityRow) < 0.005);
-        if (row < 3)
-            valid = valid && abs(world[row].w) < 0.001 && abs(length(world[row].xyz) - 1) < 0.02;
+    for (uint row2 = 0; row2 < 4; ++row2) {
+        float4 identityRow = float4(row2 == 0, row2 == 1, row2 == 2, row2 == 3);
+        valid = valid && all(isfinite(world[row2])) && all(isfinite(product[row2])) &&
+            all(abs(product[row2] - identityRow) < 0.005);
+        if (row2 < 3)
+            valid = valid && abs(world[row2].w) < 0.001 && abs(length(world[row2].xyz) - 1) < 0.02;
+    }
+    return valid;
+}
+
+void TrackObjectFrame(uint slot, float time, uint anchorCount, uint vertexCount)
+{
+    uint size, stride;
+    PhysState.GetDimensions(size, stride);
+    if (size < slot + 9)
+        return;
+
+    float4 last = PhysState[slot];
+    float dt = time - last.x;
+
+    float3 liveUp;
+    bool hasLiveUp = ComputeLiveUp(anchorCount, vertexCount, liveUp);
+
+    bool found = false;
+    float bestUpY = -2.0;
+    float4x4 world = 0;
+    float4x4 inverse = 0;
+    bool identityTail = false;
+
+    // Unity packs multiple 512-byte ObjectToWorld slots into one 2048B CB and binds
+    // via VSSetConstantBuffers1(offset), which cs-cb13 = ref vs-cb1 reads from offset 0.
+    // Scan slots 0..3 and pick the first upright slot matching liveUp -> world +Y.
+    [unroll]
+    for (uint s = 0; s < 4; ++s) {
+        float4x4 wCand, invCand;
+        bool idCand;
+        if (!ValidateObjectSlot(s * 32u, wCand, invCand, idCand))
+            continue;
+        float upY = hasLiveUp ? mul(liveUp, (float3x3)wCand).y : ((s == 0) ? 1.0 : 0.0);
+        if (!found || upY > bestUpY) {
+            found = true;
+            bestUpY = upY;
+            world = wCand;
+            inverse = invCand;
+            identityTail = idCand;
+        }
+        if (upY > 0.55)
+            break;
     }
     // Shadow and other passes can use a different layout at the same slot.
     // Keep the last valid object sample until a compatible draw replaces it.
-    if (!valid) return;
+    if (!found) return;
 
     float4x4 previous = float4x4(PhysState[slot + 1], PhysState[slot + 2],
                                 PhysState[slot + 3], PhysState[slot + 4]);
@@ -169,13 +234,13 @@ void TrackHead(uint slot, uint restSlot, float time, uint anchorCount, uint vert
 
 bool IsValidObjectToWorld()
 {
-    if (!all(isfinite(ObjectToWorld[0] + ObjectToWorld[1] + ObjectToWorld[2] + ObjectToWorld[3])))
+    if (!all(isfinite(ObjectSlots[0] + ObjectSlots[1] + ObjectSlots[2] + ObjectSlots[3])))
         return false;
-    if (abs(ObjectToWorld[3].w - 1.0) > 0.001)
+    if (abs(ObjectSlots[3].w - 1.0) > 0.001)
         return false;
-    if (abs(ObjectToWorld[0].w) > 0.001 || abs(ObjectToWorld[1].w) > 0.001 || abs(ObjectToWorld[2].w) > 0.001)
+    if (abs(ObjectSlots[0].w) > 0.001 || abs(ObjectSlots[1].w) > 0.001 || abs(ObjectSlots[2].w) > 0.001)
         return false;
-    float3 rx = ObjectToWorld[0].xyz, ry = ObjectToWorld[1].xyz, rz = ObjectToWorld[2].xyz;
+    float3 rx = ObjectSlots[0].xyz, ry = ObjectSlots[1].xyz, rz = ObjectSlots[2].xyz;
     float lx = length(rx), ly = length(ry), lz = length(rz);
     if (lx < 0.5 || lx > 2.0 || ly < 0.5 || ly > 2.0 || lz < 0.5 || lz > 2.0)
         return false;
@@ -191,8 +256,8 @@ void TrackLiveColliders(uint colBase, uint startIdx, uint count, uint anchorCoun
         return;
     if (toWorld && !IsValidObjectToWorld())
         return;
-    float3x3 objRot = float3x3(ObjectToWorld[0].xyz, ObjectToWorld[1].xyz, ObjectToWorld[2].xyz);
-    float3 objPos = ObjectToWorld[3].xyz;
+    float3x3 objRot = float3x3(ObjectSlots[0].xyz, ObjectSlots[1].xyz, ObjectSlots[2].xyz);
+    float3 objPos = ObjectSlots[3].xyz;
     uint n = min(12u, count);
     for (uint k = 0; k < n; ++k) {
         uint off = startIdx + k * 4;
@@ -235,7 +300,7 @@ void main()
     uint slot = Config[0] * 8 + 2;
     float time = IniParams.Load(int2(87, 0)).x;
 #ifdef XXMI_TRACK_OBJECT_FRAME
-    TrackObjectFrame(Config[0] * 8 + 12, time);
+    TrackObjectFrame(Config[0] * 8 + 12, time, anchorCount, vertexCount);
 #endif
     float4 last = PhysState[slot];
     float dt = time - last.x;
