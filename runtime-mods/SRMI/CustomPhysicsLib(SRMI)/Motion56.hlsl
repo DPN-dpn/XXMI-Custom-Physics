@@ -560,6 +560,7 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
     float3 worldUp = restUp;
     float4 headQuat = float4(0.0, 0.0, 0.0, 1.0);
 
+    bool objectDiscontinuous = false;
 #ifdef XXMI_WORLD_CHAIN_FOLLOW
     uint headSlot = 25 * NUM_BONES + 24;
     uint objectSlot = 8 * NUM_BONES + 13;
@@ -579,6 +580,8 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
         bool sampleValid = PhysState[headSlot + 1].w > 0.5 && PhysState[restSlot].w == 2.0;
         if (!sampleValid)
             PhysState[extra].w = 0.0;
+        if (PhysState[objectSlot - 1].w > 0.5 && PhysState[objectSlot - 1].z < 0.5)
+            objectDiscontinuous = true;
 #endif
         if (sampleValid) {
             float3 hx = PhysState[headSlot].xyz;
@@ -623,20 +626,29 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
             P[i + 1] = PhysState[extra + 1 + i].xyz;
             V[i + 1] = PhysState[extra + 9 + i].xyz;
         }
-        // Measure head/body angular velocity for centrifugal flare; transport only on extreme cutscene snaps (> ~70 deg/frame).
+        // Measure head/body angular velocity for centrifugal flare; transport without shock on cutscene/slot discontinuities.
         float4 prevHead = StrandExpAngle(PhysState[extra].xyz);
         float3 stepAngle = StrandLogAngle(StrandQuatProd(headQuat, StrandQuatInv(prevHead)));
         float mag = length(stepAngle);
-        float allowance = max(1.2, 50.0 * dt);
-        if (mag > allowance) {
-            float4 transport = StrandExpAngle(stepAngle * (1.0 - allowance / mag));
+        if (objectDiscontinuous) {
+            float4 transport = StrandExpAngle(stepAngle);
             for (uint i = 0; i < count; ++i) {
                 P[i + 1] = StrandRotateVec(P[i + 1], transport);
-                V[i + 1] = StrandRotateVec(V[i + 1], transport);
+                V[i + 1] = StrandRotateVec(V[i + 1], transport) * 0.5;
             }
-            rawSpin = LimitStrandVector((stepAngle * (allowance / mag)) / max(dt, 1e-4), 16.0);
+            rawSpin = float3(0.0, 0.0, 0.0);
         } else {
-            rawSpin = LimitStrandVector(stepAngle / max(dt, 1e-4), 16.0);
+            float allowance = max(1.2, 50.0 * dt);
+            if (mag > allowance) {
+                float4 transport = StrandExpAngle(stepAngle * (1.0 - allowance / mag));
+                for (uint i = 0; i < count; ++i) {
+                    P[i + 1] = StrandRotateVec(P[i + 1], transport);
+                    V[i + 1] = StrandRotateVec(V[i + 1], transport);
+                }
+                rawSpin = LimitStrandVector((stepAngle * (allowance / mag)) / max(dt, 1e-4), 16.0);
+            } else {
+                rawSpin = LimitStrandVector(stepAngle / max(dt, 1e-4), 16.0);
+            }
         }
     } else {
         // Fallback: reconstruct rest-space particle positions from stored joint angles.
@@ -654,9 +666,9 @@ void SimulateStrandNodes(BoneConfig cfg, uint bone, float3 inputVelocity, float3
     // Root world velocity & true world-space inertial acceleration.
     // MUST filter & differentiate in WORLD space so turning 180 deg never rotates stored velocity with the head!
     float3 velWorldRaw = mul(LimitStrandVector(inputVelocity, 22.0), M_rest_to_world);
-    float3 prevVelWorld = fresh ? velWorldRaw : last.xyz;
+    float3 prevVelWorld = (fresh || objectDiscontinuous) ? velWorldRaw : last.xyz;
     float3 vRootWorld = lerp(prevVelWorld, velWorldRaw, 1.0 - exp(-10.0 * dt));
-    float3 aRootWorld = LimitStrandVector((vRootWorld - prevVelWorld) / max(dt, 1e-4), 32.0);
+    float3 aRootWorld = (fresh || objectDiscontinuous) ? float3(0.0, 0.0, 0.0) : LimitStrandVector((vRootWorld - prevVelWorld) / max(dt, 1e-4), 32.0);
 
     // Physical parameters mapped 1:1 from BoneConfig & ChainFrames.
     float inertiaScale = clamp(cfg.inertia_scale, 0.0, 2.5);

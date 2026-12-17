@@ -94,15 +94,21 @@ void TrackObjectFrame(uint slot, float time, uint anchorCount, uint vertexCount)
     float3 liveUp;
     bool hasLiveUp = ComputeLiveUp(anchorCount, vertexCount, liveUp);
 
+    float4x4 previous = float4x4(PhysState[slot + 1], PhysState[slot + 2],
+                                PhysState[slot + 3], PhysState[slot + 4]);
+    bool hasPrev = last.w > 0.5 && dt >= 0.0 && dt < 0.5 && all(isfinite(previous[3].xyz));
+    float maxStep = max(0.35, 25.0 * max(dt, 0.016));
+
     bool found = false;
-    float bestUpY = -2.0;
+    float bestScore = -1e9;
     float4x4 world = 0;
     float4x4 inverse = 0;
     bool identityTail = false;
 
     // Unity packs multiple 512-byte ObjectToWorld slots into one 2048B CB and binds
     // via VSSetConstantBuffers1(offset), which cs-cb13 = ref vs-cb1 reads from offset 0.
-    // Scan slots 0..3 and pick the first upright slot matching liveUp -> world +Y.
+    // Evaluate ALL 4 slots without early break: prefer upright slots (upY > 0.55)
+    // that stay spatially continuous with the previous tracked character position.
     [unroll]
     for (uint s = 0; s < 4; ++s) {
         float4x4 wCand, invCand;
@@ -110,24 +116,30 @@ void TrackObjectFrame(uint slot, float time, uint anchorCount, uint vertexCount)
         if (!ValidateObjectSlot(s * 32u, wCand, invCand, idCand))
             continue;
         float upY = hasLiveUp ? mul(liveUp, (float3x3)wCand).y : ((s == 0) ? 1.0 : 0.0);
-        if (!found || upY > bestUpY) {
+        if (hasLiveUp && upY < 0.55)
+            continue;
+
+        float score = upY * 2.0 + (idCand ? 0.25 : 0.0);
+        if (hasPrev) {
+            float dist = distance(wCand[3].xyz, previous[3].xyz);
+            // Strongly prefer the slot continuous with our character's previous position.
+            score += (dist <= maxStep) ? (10.0 - dist) : (-dist * 0.5);
+        } else {
+            // Without history (first frame / F10), slightly prefer non-origin actor positions over (0,0,0) props.
+            score += (length(wCand[3].xyz) > 0.01) ? 0.15 : 0.0;
+        }
+        if (!found || score > bestScore) {
             found = true;
-            bestUpY = upY;
+            bestScore = score;
             world = wCand;
             inverse = invCand;
             identityTail = idCand;
         }
-        if (upY > 0.55)
-            break;
     }
-    // Shadow and other passes can use a different layout at the same slot.
-    // Keep the last valid object sample until a compatible draw replaces it.
+    // Shadow, outline, or non-upright passes must not overwrite the last valid character frame.
     if (!found) return;
 
-    float4x4 previous = float4x4(PhysState[slot + 1], PhysState[slot + 2],
-                                PhysState[slot + 3], PhysState[slot + 4]);
     bool locked = last.w > 1.5 && dt >= 0 && dt < 0.15;
-    float maxStep = max(0.35, 25.0 * max(dt, 0.016));
     if (locked && !identityTail && distance(world[3].xyz, previous[3].xyz) > maxStep)
         return;
     if (last.w > 0.5 && abs(dt) <= 0.0005 && (!identityTail || locked))
@@ -233,15 +245,17 @@ void TrackHead(uint slot, uint restSlot, float time, uint anchorCount, uint vert
     PhysState[slot + 2] = float4(restTurn, time);
 }
 
-bool IsValidObjectToWorld()
+bool IsValidObjectSlotAt(uint baseRow, out float3x3 objRot, out float3 objPos)
 {
-    if (!all(isfinite(ObjectSlots[0] + ObjectSlots[1] + ObjectSlots[2] + ObjectSlots[3])))
+    objRot = float3x3(ObjectSlots[baseRow + 0].xyz, ObjectSlots[baseRow + 1].xyz, ObjectSlots[baseRow + 2].xyz);
+    objPos = ObjectSlots[baseRow + 3].xyz;
+    if (!all(isfinite(ObjectSlots[baseRow + 0] + ObjectSlots[baseRow + 1] + ObjectSlots[baseRow + 2] + ObjectSlots[baseRow + 3])))
         return false;
-    if (abs(ObjectSlots[3].w - 1.0) > 0.001)
+    if (abs(ObjectSlots[baseRow + 3].w - 1.0) > 0.001)
         return false;
-    if (abs(ObjectSlots[0].w) > 0.001 || abs(ObjectSlots[1].w) > 0.001 || abs(ObjectSlots[2].w) > 0.001)
+    if (abs(ObjectSlots[baseRow + 0].w) > 0.001 || abs(ObjectSlots[baseRow + 1].w) > 0.001 || abs(ObjectSlots[baseRow + 2].w) > 0.001)
         return false;
-    float3 rx = ObjectSlots[0].xyz, ry = ObjectSlots[1].xyz, rz = ObjectSlots[2].xyz;
+    float3 rx = objRot[0], ry = objRot[1], rz = objRot[2];
     float lx = length(rx), ly = length(ry), lz = length(rz);
     if (lx < 0.5 || lx > 2.0 || ly < 0.5 || ly > 2.0 || lz < 0.5 || lz > 2.0)
         return false;
@@ -255,10 +269,36 @@ void TrackLiveColliders(uint colBase, uint startIdx, uint count, uint anchorCoun
     PhysState.GetDimensions(rows, stride);
     if (rows < colBase + 12 || vertexCount == 0)
         return;
-    if (toWorld && !IsValidObjectToWorld())
-        return;
-    float3x3 objRot = float3x3(ObjectSlots[0].xyz, ObjectSlots[1].xyz, ObjectSlots[2].xyz);
-    float3 objPos = ObjectSlots[3].xyz;
+
+    float3x3 objRot = float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
+    float3 objPos = float3(0, 0, 0);
+    if (toWorld) {
+        // Match against the master character's tracked world position when available,
+        // scanning all 4 512-byte CB slots instead of hardcoding slot 0.
+        uint objSlot = Config[0] * 8 + 12;
+        bool hasRef = (rows > objSlot + 4) && (PhysState[objSlot].w > 0.5) && all(isfinite(PhysState[objSlot + 4].xyz));
+        float3 refPos = hasRef ? PhysState[objSlot + 4].xyz : float3(0, 0, 0);
+        bool foundObj = false;
+        float bestDist = 1e9;
+        [unroll]
+        for (uint s = 0; s < 4; ++s) {
+            float3x3 rCand;
+            float3 pCand;
+            if (!IsValidObjectSlotAt(s * 32u, rCand, pCand))
+                continue;
+            float d = hasRef ? distance(pCand, refPos) : float(s);
+            if (hasRef && d > 3.0)
+                continue;
+            if (!foundObj || d < bestDist) {
+                foundObj = true;
+                bestDist = d;
+                objRot = rCand;
+                objPos = pCand;
+            }
+        }
+        if (!foundObj)
+            return;
+    }
     uint n = min(12u, count);
     for (uint k = 0; k < n; ++k) {
         uint off = startIdx + k * 4;
