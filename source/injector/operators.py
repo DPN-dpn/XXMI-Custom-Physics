@@ -2,12 +2,10 @@ from ..bone.data import physical_bone_items
 import bpy
 import numpy as np
 import shutil
-import struct
 import os
-import math
-from mathutils import Vector, Matrix
+from mathutils import Vector
 from mathutils.kdtree import KDTree
-from ..utils import RIG_DEFAULT_NAME, ensure_object_visible, ensure_all_objects_in_object_mode, read_vertex_group_arrays
+from ..utils import RIG_DEFAULT_NAME, ensure_object_visible, ensure_all_objects_in_object_mode
 from ..simulation.engine import stop_physics_preview
 
 from .ini_parser import (
@@ -31,12 +29,9 @@ from ..bone.regions import (
     PhysicsRegions,
 )
 from .buffer_io import (
-    _read_buf_positions_np,
     _read_buf_positions_and_normals_np,
-    _read_buf_positions,
     _find_best_transform_for_object,
     _export_physics_state_buf,
-    _extract_body_colliders,
     _export_physics_config_json,
 )
 from .loader import (
@@ -877,30 +872,6 @@ class XXMI_OT_apply_custom_physics(bpy.types.Operator):
                         export_physics_motion_config_zzmi(custom_physics_dir, idx, root_indices, props, head_track_info=head_track_info, rest_roots=rest_roots, rest_tips=rest_tips, vanilla_sensors=vanilla_sensors, chain_counts=chain_counts)
                         export_vertex_physics_config_zzmi(custom_physics_dir, idx, n_buf, props, global_peak_weight, bone_types=bone_types_list, rest_roots=rest_roots)
 
-                    # 본 플러그인이 커스텀 Blend 버퍼(vb2) 재매핑을 요구하는 경우 플러그인에 위임
-                    remap_plugins = [
-                        get_bone_plugin(get_bone_params(props, bn).get("bone_type", "MORPH"))
-                        for bn in active_bones
-                    ]
-                    remap_plugins = [p for p in remap_plugins if getattr(p, "requires_custom_blend_remapping", False)]
-                    if remap_plugins and effective_game == 'ZZMI':
-                        for l in ini_sections.get(blend_sec, []):
-                            parts = l.split('=', 1)
-                            if len(parts) == 2 and parts[0].strip().lower() == 'vb2':
-                                orig_vb2_res = parts[1].strip().replace("ref ", "").replace("copy ", "").strip()
-                                orig_blend_fname = res_to_filename.get(orig_vb2_res.lower())
-                                if orig_blend_fname:
-                                    orig_blend_path = os.path.join(mod_folder, orig_blend_fname)
-                                    if os.path.exists(orig_blend_path):
-                                        out_blend_fname = f"CustomPhysicsBlend_{idx}.buf"
-                                        out_blend_path = os.path.join(custom_physics_dir, out_blend_fname)
-                                        remap_count = remap_plugins[0].build_custom_blend_buffer(orig_blend_path, out_blend_path)
-                                        if remap_count > 0:
-                                            c_res_name = f"ResourceCustomPhysicsBlend_{idx}"
-                                            c_rel_path = f"CustomPhysics\\{out_blend_fname}"
-                                            custom_blend_map[orig_vb2_res.lower()] = (c_res_name, c_rel_path)
-                                break
-
                     total_injected_buffers += 1
 
                 has_chain_in_buf = bool(world_chains) and any(
@@ -1069,8 +1040,6 @@ class XXMI_OT_rollback_custom_physics(bpy.types.Operator):
             for fname in os.listdir(mod_folder):
                 fl = fname.lower()
                 if (fl.startswith("customphysics") and (fl.endswith(".hlsl") or fl.endswith(".buf"))) or \
-                   (fl.startswith("customphysicsmotion") and (fl.endswith(".hlsl") or fl.endswith(".buf"))) or \
-                   (fl.startswith("customphysicsstate") and (fl.endswith(".hlsl") or fl.endswith(".buf"))) or \
                    (fl in ("xxmi_physics_config.json", "customphysicsconfig.json")):
                     try:
                         os.remove(os.path.join(mod_folder, fname))

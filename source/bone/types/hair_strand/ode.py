@@ -181,7 +181,7 @@ def eval_hair_chain_vertex_disp(
     return d_local
 
 
-def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_turn=(0., 0., 0.), *, wide=False, colliders=None, capsules=None):
+def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_turn=(0., 0., 0.), *, colliders=None, capsules=None):
     """Root-centered XPBD hair chain solver matching HLSL SimulateStrandNodes."""
     import numpy as np
     from ....core.root_rotation import quaternion_product, rotate_vectors
@@ -297,11 +297,8 @@ def simulate_strand_nodes(state, points, world_velocity, time, dt, config, head_
 
     substeps = 6
     h = dt / float(substeps)
-    inv_h = 1.0 / max(h, 1e-5)
 
     for _ in range(substeps):
-        P_old = P.copy()
-
         target_dirs = np.empty((count, 3), dtype=np.float64)
         local_rests = np.empty((count, 3), dtype=np.float64)
         prev_seg_dir = rest_axes[0]

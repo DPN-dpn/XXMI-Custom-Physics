@@ -2,15 +2,12 @@ import re
 from ..bone.data import physical_bone_items
 import bpy
 import numpy as np
-from mathutils import Vector
-from mathutils.kdtree import KDTree
 from ..utils import (
     PREVIEW_SK_NAME,
     PREVIEW_BASIS_TAG,
     ensure_object_visible,
     ensure_all_objects_in_object_mode,
     get_local_axes,
-    read_vertex_group_arrays,
 )
 from ..bone.frames import authored_chains, morph_rest_frames, physics_rig
 from ..core.chain_skinning import bind_chain
@@ -21,9 +18,6 @@ from .engine import (
     preview_frame_handler,
     stop_physics_preview,
 )
-
-# 하위 호환용 별칭
-_preview_frame_handler = preview_frame_handler
 
 
 class XXMI_OT_preview_physics(bpy.types.Operator):

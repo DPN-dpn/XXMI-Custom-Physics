@@ -19,9 +19,7 @@ from .math_weights import (
     calculate_bridged_pair_weights,
     eval_bone_weight_at_point,
 )
-from .blend_remap import remap_blend_buffer_bones
 from .mesh_sync import (
-    find_connected_islands,
     dilate_mask_topological,
     smooth_mesh_weights,
     normalize_overlapping_bone_weights,

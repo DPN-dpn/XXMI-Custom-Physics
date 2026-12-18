@@ -39,10 +39,6 @@ def swing_frame(points):
     return np.r_[head, length, (tail - head) / length, 1.0]
 
 
-def to_game_axes(points):
-    return points[..., [0, 2, 1]] * (1, 1, -1)
-
-
 def authored_chains(props, names):
     """Read actual connected rest bones, independent from vertex weight values."""
     selected = [

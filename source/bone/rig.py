@@ -3,16 +3,17 @@ import bpy
 from mathutils import Vector
 from ..utils import (
     ensure_object_visible,
-    ensure_all_objects_in_object_mode,
     world_vertex_positions,
-    compute_density_invariant_geometric_center,
+)
+from ..legacy.v1_0_breast_compat import (
+    LEGACY_RIG_NAME,
+    LEGACY_VG_BREAST_L as VG_BREAST_L,
+    LEGACY_VG_BREAST_R as VG_BREAST_R,
+    populate_legacy_lr_aliases,
 )
 from .data import get_bone_data
 
 PHYSICS_RIG_NAME = "XXMI_Physics_Rig"
-BREAST_RIG_NAME = PHYSICS_RIG_NAME
-VG_BREAST_L = "XXMI_Breast_L"
-VG_BREAST_R = "XXMI_Breast_R"
 
 
 def get_or_create_physics_rig(context, props, ref_obj):
@@ -22,7 +23,7 @@ def get_or_create_physics_rig(context, props, ref_obj):
         ensure_object_visible(context, rig)
         return rig
 
-    for r_name in (PHYSICS_RIG_NAME, "XXMI_Breast_Rig"):
+    for r_name in (PHYSICS_RIG_NAME, LEGACY_RIG_NAME):
         existing = bpy.data.objects.get(r_name)
         if existing and existing.type == 'ARMATURE':
             props.anchor_obj = existing
@@ -38,9 +39,6 @@ def get_or_create_physics_rig(context, props, ref_obj):
     col.objects.link(rig)
     props.anchor_obj = rig
     return rig
-
-
-get_or_create_breast_rig = get_or_create_physics_rig
 
 
 def get_rig_bone_info(rig):
@@ -137,22 +135,7 @@ def get_rig_bone_info(rig):
         }
         bone_info[bname] = entry
 
-        b_lower = bname.lower()
-        if b_lower in ("breast.l", "l"):
-            bone_info["L"] = entry
-        elif b_lower in ("breast.r", "r"):
-            bone_info["R"] = entry
-
-    # "L"/"R" 명칭이 아니더라도 X 좌표에 따라 1/2채널 자동 매핑
-    if "L" not in bone_info and "R" not in bone_info:
-        named_entries = [e for k, e in bone_info.items() if k not in ("L", "R")]
-        if len(named_entries) >= 2:
-            sorted_by_x = sorted(named_entries, key=lambda e: e["head"].x, reverse=True)
-            bone_info["L"] = sorted_by_x[0]
-            bone_info["R"] = sorted_by_x[1]
-        elif len(named_entries) == 1:
-            bone_info["L"] = named_entries[0]
-
+    populate_legacy_lr_aliases(bone_info)
     return bone_info
 
 

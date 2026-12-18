@@ -11,10 +11,8 @@ import numpy as np
 from mathutils import Vector
 
 from ....core import BoneTypePlugin, register_bone_plugin
-from ....core.blend_remap import remap_blend_buffer_bones
 from ....core.math_weights import calculate_chain_polyline_weights
 from .weighting import compute_skirt_curtain_weights as _compute_skirt_curtain_weights
-from .ode import simulate_skirt_ode, eval_skirt_vertex_disp
 from .hlsl import SIMULATE_SKIRT_HLSL, APPLY_SKIRT_HLSL
 from .operators import OPERATOR_CLASSES as _SKIRT_OPERATORS
 
@@ -356,8 +354,8 @@ class SkirtBonePlugin(BoneTypePlugin):
         item.skirt_sectors_json = json.dumps(records)
 
     @classmethod
-    def compute_rig_geometry(cls, slot, pts_world, radius_scale: float = 1.15) -> dict:
-        pts_np = np.asarray(pts_world, dtype=np.float64)
+    def build_rig_bones(cls, ebones, item, pts, data, r_scale):
+        pts_np = np.asarray([[float(p.x), float(p.y), float(p.z)] for p in pts], dtype=np.float64)
         z_vals = pts_np[:, 2]
         z_max, z_min = float(z_vals.max()), float(z_vals.min())
         height = max(0.02, z_max - z_min)
@@ -372,19 +370,36 @@ class SkirtBonePlugin(BoneTypePlugin):
             tail = head + Vector((0.0, 0.0, -0.15))
 
         span = max(0.025, float(np.linalg.norm(pts_np.max(axis=0) - pts_np.min(axis=0))) * 0.35)
-        n_segs = max(1, min(8, int(getattr(slot, "chain_segments", 2))))
+        n_segs = max(1, min(8, int(getattr(item, "chain_segments", 2))))
         chain_pts = [head.lerp(tail, i / n_segs) for i in range(n_segs + 1)]
-        return {
-            "head": head,
-            "tail": tail,
-            "base_radius": span,
-            "chain_pts": chain_pts,
-        }
+
+        prefix_dot = f"{item.name}."
+        for old_eb in list(ebones):
+            if old_eb.name == item.name or old_eb.name.startswith(prefix_dot):
+                ebones.remove(old_eb)
+
+        parent_eb = None
+        bone_radius = span * r_scale
+        for si in range(n_segs):
+            bname = item.name if si == 0 else f"{item.name}.{si:03d}"
+            eb = ebones.new(bname)
+            eb.head = chain_pts[si]
+            eb.tail = chain_pts[si + 1]
+            eb["xxmi_base_radius"] = float(span)
+            eb.head_radius = bone_radius
+            eb.tail_radius = bone_radius * 0.85
+            eb.envelope_distance = bone_radius * 1.15
+            eb["xxmi_bone_type"] = cls.type_id
+            if parent_eb is not None:
+                eb.parent = parent_eb
+                eb.use_connect = True
+            parent_eb = eb
+        return item.name
 
     @classmethod
-    def compute_vertex_weights(cls, world_pts, bone_entry, b_params, other_bones=None):
-        c_pts = bone_entry.get("chain_pts") or [bone_entry["head"], bone_entry["tail"]]
-        eff_r = max(0.035, float(bone_entry["radius"]) * 1.65)
+    def compute_single_weights(cls, world_pts, bentry, b_params):
+        c_pts = bentry.get("chain_pts") or [bentry["head"], bentry["tail"]]
+        eff_r = max(0.035, float(bentry["radius"]) * 1.65)
         return calculate_chain_polyline_weights(
             world_pts=world_pts,
             chain_pts=c_pts,
@@ -397,7 +412,7 @@ class SkirtBonePlugin(BoneTypePlugin):
         )
 
     @classmethod
-    def compute_curtain_weights(cls, cand_pts, active_bns, resolved_bones):
+    def compute_sheet_curtain_weights(cls, cand_pts, active_bns, resolved_bones):
         return _compute_skirt_curtain_weights(cand_pts, active_bns, resolved_bones)
 
     @classmethod
@@ -426,20 +441,10 @@ class SkirtBonePlugin(BoneTypePlugin):
                 sub_dt * 4,
                 cls.pack_shader_motion_config(params),
                 head_turn=Vector((roll_rate, 0.0, yaw_rate * max(0.2, spin))) * (sub_dt * 4),
-                wide=True,
                 colliders=None,
                 capsules=capsules,
             )
-        simulate_skirt_ode(params, b_st, anim_vel, t, sub_dt * 4, idx, cls.preview_max_disp_scale)
-        return Vector(b_st.get("disp", (0.0, 0.0, 0.0)))
-
-    @classmethod
-    def simulate_preview_ode(cls, b_params, state, accel_vec, time_val, sub_dt, b_idx, max_disp):
-        simulate_skirt_ode(b_params, state, accel_vec, time_val, sub_dt, b_idx, max_disp)
-
-    @classmethod
-    def eval_preview_vertex_disp(cls, w, w_arr, disp_vec, up_vec, right_vec, fwd_vec, b_params, extra):
-        return eval_skirt_vertex_disp(w, w_arr, disp_vec, up_vec, right_vec, fwd_vec, b_params, extra)
+        return Vector((0.0, 0.0, 0.0))
 
     @classmethod
     def pack_shader_motion_config(cls, params: dict) -> dict:
@@ -473,10 +478,6 @@ class SkirtBonePlugin(BoneTypePlugin):
     @classmethod
     def get_shader_vertex_hlsl(cls) -> str:
         return APPLY_SKIRT_HLSL
-
-    @classmethod
-    def remap_blend_buffer(cls, blend_buf_path, vertex_count, physics_mask, root_v_indices, target_game):
-        return remap_blend_buffer_bones(blend_buf_path, vertex_count, physics_mask, root_v_indices, target_game)
 
     @classmethod
     def resolve_anchor_targets(cls, c_w, sign_x: float, bi: int, char_z_min: float, char_height: float, is_back_bone: bool = False):

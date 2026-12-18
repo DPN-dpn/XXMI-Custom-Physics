@@ -96,10 +96,6 @@ class HipMorphBonePlugin(BoneTypePlugin):
         return Vector((disp.x * l_scale, disp.y, disp.z * v_scale))
 
     @classmethod
-    def resolve_shader_type_id(cls, params, is_pelvis_fallback: bool = False) -> int:
-        return 1
-
-    @classmethod
     def get_shader_motion_hlsl(cls) -> str:
         return SIMULATE_HIP_HLSL
 

@@ -123,7 +123,6 @@ float3 ApplyDisp_HairSheet(uint b, float w, float3 v_pos) {
 
     float u = saturate(w / PEAK_WEIGHT(b));
 
-    // C1 연속 구분적 스무스스텝(Smoothstep) 체인 보간
     float3 d_blend;
     if (u <= 0.333333) {
         float t = u * 3.0;
@@ -150,7 +149,6 @@ float3 ApplyDisp_HairStrand(uint b, float w, float3 v_pos) {
 
     float u = saturate(w / PEAK_WEIGHT(b));
 
-    // C1 연속 구분적 스무스스텝(Smoothstep) 체인 보간 (단면 수축 및 비틀림 100% 방지)
     float3 d_blend;
     if (u <= 0.333333) {
         float t = u * 3.0;

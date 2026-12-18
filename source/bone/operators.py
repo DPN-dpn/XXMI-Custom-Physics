@@ -10,7 +10,6 @@ from ..utils import (
 )
 from .rig import (
     PHYSICS_RIG_NAME,
-    BREAST_RIG_NAME,
     VG_BREAST_L,
     VG_BREAST_R,
     get_or_create_physics_rig,
@@ -28,10 +27,6 @@ from .weighting import (
     VG_RIGID,
     rebake_mesh_weights_from_rig,
 )
-
-# 하위 호환용 별칭
-_rebake_mesh_weights_from_rig = rebake_mesh_weights_from_rig
-_get_or_create_breast_rig = get_or_create_physics_rig
 
 
 def _get_default_slot_prefix(selected_type):
@@ -670,99 +665,6 @@ class XXMI_OT_bone_item_select_verts(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class XXMI_OT_bone_item_remove_verts(bpy.types.Operator):
-    bl_idname = "object.xxmi_bone_item_remove_verts"
-    bl_label = "선택 정점 제외"
-    bl_description = "현재 선택된 정점들을 이 물리 본 슬롯에서 제외합니다"
-    bl_options = {'REGISTER', 'UNDO'}
-
-    @classmethod
-    def poll(cls, context):
-        props = getattr(context.scene, "xxmi_custom_physics_props", None)
-        return props is not None and 0 <= props.bone_item_index < len(props.bone_items)
-
-    def execute(self, context):
-        props = context.scene.xxmi_custom_physics_props
-        item = props.bone_items[props.bone_item_index]
-        data = get_bone_data(item)
-
-        target_objs = get_target_mesh_objects(context)
-        if not target_objs:
-            self.report({'ERROR'}, "선택된 메쉬 오브젝트가 없습니다.")
-            return {'CANCELLED'}
-
-        was_edit = (context.mode == 'EDIT_MESH')
-        if was_edit:
-            ensure_all_objects_in_object_mode(context)
-
-        removed_any = False
-        vg_target_name = f"XXMI_{item.name}"
-
-        for obj in target_objs:
-            if obj.name not in data:
-                continue
-            mesh = obj.data
-            n_verts = len(mesh.vertices)
-            sel_mask = np.zeros(n_verts, dtype=bool)
-            mesh.vertices.foreach_get("select", sel_mask)
-            sel_indices = set(np.nonzero(sel_mask)[0].tolist())
-            if not sel_indices:
-                continue
-
-            existing = set(data[obj.name])
-            before_len = len(existing)
-            existing.difference_update(sel_indices)
-            if len(existing) < before_len:
-                data[obj.name] = sorted(list(existing))
-                removed_any = True
-                vg = obj.vertex_groups.get(vg_target_name)
-                if vg:
-                    vg.remove(list(sel_indices))
-
-        if was_edit:
-            for obj in target_objs:
-                context.view_layer.objects.active = obj
-                bpy.ops.object.mode_set(mode='EDIT')
-
-        if not removed_any:
-            self.report({'WARNING'}, "제외할 정점이 선택되지 않았습니다.")
-            return {'CANCELLED'}
-
-        data = {k: v for k, v in data.items() if v}
-        set_bone_data(item, data)
-        self.report({'INFO'}, f"본 '{item.name}'에서 정점 제외 완료 (남은 정점 {item.vert_count}개).")
-        return {'FINISHED'}
-
-
-class XXMI_OT_copy_bone_weights_to_all(bpy.types.Operator):
-    bl_idname = "object.xxmi_copy_bone_weights_to_all"
-    bl_label = "가중치 설정 다른 본에 복사"
-    bl_description = "현재 선택된 본의 가중치 설정(최대 가중치, 감쇠, 스무딩 등)을 모든 본에 동일하게 복사합니다"
-    bl_options = {'REGISTER', 'UNDO'}
-
-    @classmethod
-    def poll(cls, context):
-        props = getattr(context.scene, "xxmi_custom_physics_props", None)
-        return props is not None and len(props.bone_items) > 1 and (0 <= props.bone_item_index < len(props.bone_items))
-
-    def execute(self, context):
-        props = context.scene.xxmi_custom_physics_props
-        curr = props.bone_items[props.bone_item_index]
-
-        count = 0
-        for i, item in enumerate(props.bone_items):
-            if i != props.bone_item_index:
-                item.radius_scale = curr.radius_scale
-                item.peak_weight = curr.peak_weight
-                item.falloff_power = curr.falloff_power
-                item.smooth_iterations = curr.smooth_iterations
-                item.lock_registered_verts = curr.lock_registered_verts
-                count += 1
-
-        self.report({'INFO'}, f"본 '{curr.name}'의 가중치 설정을 {count}개 본에 복사했습니다.")
-        return {'FINISHED'}
-
-
 class XXMI_OT_reposition_physics_bones(bpy.types.Operator):
     bl_idname = "object.xxmi_generate_breast_rig"  # 하위 호환 유지
     bl_label = "모든 물리 본 위치/크기 일괄 재배치"
@@ -911,10 +813,6 @@ class XXMI_OT_clear_physics(bpy.types.Operator):
         return {'FINISHED'}
 
 
-# 별칭 클래스
-XXMI_OT_clear_breast_physics = XXMI_OT_clear_physics
-
-
 class XXMI_OT_root_anchor_from_selection(bpy.types.Operator):
     bl_idname = "object.xxmi_root_anchor_from_selection"
     bl_label = "선택한 3개 정점을 기준점으로 지정"
@@ -961,10 +859,8 @@ classes = (
     XXMI_OT_bone_item_remove,
     XXMI_OT_bone_item_assign,
     XXMI_OT_bone_item_select_verts,
-    XXMI_OT_bone_item_remove_verts,
     XXMI_OT_bone_item_subtract_rigid_verts,
     XXMI_OT_subtract_rigid_from_all_bones,
-    XXMI_OT_copy_bone_weights_to_all,
     XXMI_OT_reposition_physics_bones,
     XXMI_OT_rebake_physics_weights,
     XXMI_OT_clear_physics,
@@ -977,10 +873,8 @@ _PROTECTED_CLASSES = (
     XXMI_OT_bone_item_add_split_lr,
     XXMI_OT_bone_item_remove,
     XXMI_OT_bone_item_assign,
-    XXMI_OT_bone_item_remove_verts,
     XXMI_OT_bone_item_subtract_rigid_verts,
     XXMI_OT_subtract_rigid_from_all_bones,
-    XXMI_OT_copy_bone_weights_to_all,
     XXMI_OT_rebake_physics_weights,
 )
 

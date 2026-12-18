@@ -24,23 +24,6 @@ def pose_chain(rest, drives):
     return posed, rotations
 
 
-def pose_joint_chain(rest, angles):
-    """Apply each joint's rotation relative to the already rotated parent."""
-    posed = np.empty_like(rest)
-    posed[0] = rest[0]
-    rotations = np.empty((len(angles), 4), dtype=np.float64)
-    parent = np.array((0.0, 0.0, 0.0, 1.0))
-    for i, (edge, angular) in enumerate(zip(np.diff(rest, axis=0), angles)):
-        magnitude = np.linalg.norm(angular)
-        half = magnitude * 0.5
-        local = np.r_[angular * (np.sin(half) / max(magnitude, 1e-8)), np.cos(half)]
-        parent = quaternion_product(parent, local)
-        parent /= np.linalg.norm(parent)
-        rotations[i] = parent
-        posed[i + 1] = posed[i] + rotate_vectors(edge, parent)
-    return posed, rotations
-
-
 def bind_chain(points, rest):
     edges = np.diff(rest, axis=0)
     offset = points[:, None, :] - rest[:-1]

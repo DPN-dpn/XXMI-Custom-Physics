@@ -208,15 +208,3 @@ def preview_body_colliders(props, depsgraph=None):
                     continue
         result.append((spec["name"], spec["start_world"], spec["end_world"], spec["radius"]))
     return result
-
-
-# Registered by source/properties.py before XXMI_PG_custom_physics_props
-classes = ()
-
-
-def register():
-    pass
-
-
-def unregister():
-    pass

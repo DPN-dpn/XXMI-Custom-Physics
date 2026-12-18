@@ -35,14 +35,6 @@ def _get_addon_version():
     return "1.0.1"
 
 
-def _read_buf_positions_np(buf_path, stride=40):
-    """Position.buf (stride 40 또는 56)의 위치(xyz)만 (n, 3) float64 numpy 배열로 빠르게 읽습니다."""
-    floats_per_vert = max(10, int(stride) // 4)
-    data = np.fromfile(buf_path, dtype='<f4')
-    n = len(data) // floats_per_vert
-    return data[:n * floats_per_vert].reshape(n, floats_per_vert)[:, :3].astype(np.float64)
-
-
 def _read_buf_positions_and_normals_np(buf_path, stride=40):
     """Position.buf (stride 40 또는 56)의 위치(xyz)와 법선(normal)을 각각 (n, 3) float64 numpy 배열로 읽습니다."""
     floats_per_vert = max(10, int(stride) // 4)
@@ -52,10 +44,6 @@ def _read_buf_positions_and_normals_np(buf_path, stride=40):
     pos = reshaped[:, :3].astype(np.float64)
     norm = reshaped[:, 3:6].astype(np.float64)
     return pos, norm
-
-
-def _read_buf_positions(buf_path, stride=40):
-    return [Vector(p) for p in _read_buf_positions_np(buf_path, stride=stride).tolist()]
 
 
 def _find_best_transform_for_object(kd_buf, sample_obj, obj):
@@ -115,70 +103,6 @@ def _export_physics_state_buf(export_dir, idx, num_bones=1, track_object_frame=F
         total_slots = bones * 8 + (21 if track_object_frame else 16)
     with open(out_path, 'wb') as f:
         f.write(bytearray(total_slots * 16))
-
-
-def _extract_body_colliders(buf_in_world, non_phys_mask, char_z_min, char_height, scene_body_pts=None, rest_head_f_world=None):
-    """비물리 신체(머리·상체·골반·허벅지·어깨) 정점에서 실시간 추적용 8개 바디 캡슐 노드를 추출합니다.
-    반환: list of (front_idx, back_idx, radius, offset_x, offset_y, offset_z) (8개)
-    """
-    if len(buf_in_world) == 0 or char_height < 1e-4:
-        return None
-
-    h_frac = (buf_in_world[:, 2] - char_z_min) / char_height
-    x = buf_in_world[:, 0]
-    y = buf_in_world[:, 1]
-
-    has_scene_body = scene_body_pts is not None and len(scene_body_pts) > 0
-    if has_scene_body:
-        sb_h = (scene_body_pts[:, 2] - char_z_min) / char_height
-        sb_x = scene_body_pts[:, 0]
-        sb_y = scene_body_pts[:, 1]
-
-    # (h_min, h_max, x_min, x_max, min_rad, margin)
-    specs = [
-        (0.87, 0.98, -0.12,  0.12, 0.085, 0.012),  # 0: Head
-        (0.73, 0.82, -0.14,  0.14, 0.105, 0.020),  # 1: Upper Chest
-        (0.62, 0.72, -0.12,  0.12, 0.095, 0.018),  # 2: Mid Torso
-        (0.50, 0.60, -0.14,  0.14, 0.110, 0.020),  # 3: Pelvis
-        (0.33, 0.46,  0.02,  0.18, 0.080, 0.015),  # 4: L Thigh
-        (0.33, 0.46, -0.18, -0.02, 0.080, 0.015),  # 5: R Thigh
-        (0.72, 0.83,  0.11,  0.26, 0.065, 0.015),  # 6: L Shoulder
-        (0.72, 0.83, -0.26, -0.11, 0.065, 0.015),  # 7: R Shoulder
-    ]
-
-    nodes = []
-    valid_count = 0
-    for h_lo, h_hi, x_lo, x_hi, min_rad, margin in specs:
-        idxs = np.array([], dtype=np.int64)
-        if non_phys_mask.any():
-            mask = non_phys_mask & (h_frac >= h_lo) & (h_frac <= h_hi) & (x >= x_lo) & (x <= x_hi)
-            idxs = np.where(mask)[0]
-
-        if len(idxs) >= 2:
-            idx_f = int(idxs[y[idxs].argmin()])
-            idx_b = int(idxs[y[idxs].argmax()])
-            half_depth = 0.5 * float(np.linalg.norm(buf_in_world[idx_b] - buf_in_world[idx_f]))
-            rad = max(min_rad, min(0.22, half_depth + margin))
-            nodes.append((idx_f, idx_b, rad, 0.0, 0.0, 0.0))
-            valid_count += 1
-        elif has_scene_body and rest_head_f_world is not None:
-            sb_mask = (sb_h >= h_lo) & (sb_h <= h_hi) & (sb_x >= x_lo) & (sb_x <= x_hi)
-            sb_idxs = np.where(sb_mask)[0]
-            if len(sb_idxs) >= 2:
-                p_f = scene_body_pts[sb_idxs[sb_y[sb_idxs].argmin()]]
-                p_b = scene_body_pts[sb_idxs[sb_y[sb_idxs].argmax()]]
-                c_w = 0.5 * (p_f + p_b)
-                half_depth = 0.5 * float(np.linalg.norm(p_b - p_f))
-                rad = max(min_rad, min(0.22, half_depth + margin))
-                off_w = c_w - rest_head_f_world
-                nodes.append((0, 0, rad, float(off_w[0]), float(off_w[1]), float(off_w[2])))
-                valid_count += 1
-            else:
-                nodes.append((0, 0, 0.0, 0.0, 0.0, 0.0))
-        else:
-            nodes.append((0, 0, 0.0, 0.0, 0.0, 0.0))
-
-    return nodes if valid_count >= 2 else None
 
 
 def build_physics_config(props):

@@ -9,7 +9,6 @@ import numpy as np
 from mathutils import Vector
 
 from ....core import BoneTypePlugin, register_bone_plugin
-from ....core.blend_remap import remap_blend_buffer_bones
 from ....core.math_weights import calculate_chain_polyline_weights
 from .ode import simulate_tail_nodes
 from .hlsl import SIMULATE_TAIL_HLSL, APPLY_TAIL_HLSL
@@ -439,10 +438,6 @@ class TailBonePlugin(BoneTypePlugin):
     @classmethod
     def get_shader_vertex_hlsl(cls) -> str:
         return APPLY_TAIL_HLSL
-
-    @classmethod
-    def remap_blend_buffer(cls, blend_buf_path, vertex_count, physics_mask, root_v_indices, target_game):
-        return remap_blend_buffer_bones(blend_buf_path, vertex_count, physics_mask, root_v_indices, target_game)
 
     @classmethod
     def resolve_anchor_targets(cls, c_w, sign_x: float, bi: int, char_z_min: float, char_height: float, is_back_bone: bool = False):

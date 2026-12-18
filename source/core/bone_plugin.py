@@ -54,7 +54,6 @@ class BoneTypePlugin:
     boundary_taper_max_delta: float = 0.07  # 경계면 테이퍼 최대 편차
     boundary_taper_passes: int = 5          # 경계면 테이퍼 패스 횟수
     ib_taper_max_diff: float = 0.12         # 인게임 IB 엣지 테이퍼 최대 편차
-    requires_custom_blend_remapping: bool = False  # 인게임 vb2(Blend.buf) 전용 재매핑 필요 여부
     requires_head_tracking: bool = False           # 인게임 두부(고개 회전) 추적 필요 여부
     preview_max_disp_scale: float = 0.035          # 뷰포트 프리뷰 최대 변위 한계(strength=1 기준)
     ingame_max_disp_scale: float = 0.035           # 인게임 셰이더 최대 변위 한계(strength=1 기준)
@@ -192,7 +191,6 @@ class BoneTypePlugin:
     @classmethod
     def pack_shader_motion_config(cls, params) -> dict:
         """Pass 1(CustomPhysicsMotion)용 본별 정규화된 물리 상수를 딕셔너리로 반환합니다."""
-        import math
         sp = max(0.2, float(params.get("speed", 1.0)))
         damp = max(0.1, float(params.get("damping", 0.85)))
         ine = max(0.0, float(params.get("inertia", 1.0)))
@@ -240,11 +238,6 @@ class BoneTypePlugin:
         else:
             disp_vec = disp_local
         return disp_vec * u_raw
-
-    @classmethod
-    def build_custom_blend_buffer(cls, orig_blend_path: str, out_blend_path: str) -> int:
-        """필요 시 본 종류 전용으로 원본 Blend.buf(vb2)를 재매핑하여 저장하고 수정된 정점 수를 반환합니다."""
-        return 0
 
     @classmethod
     def resolve_anchor_targets(cls, c_w, sign_x: float, bi: int, char_z_min: float, char_height: float, is_back_bone: bool = False):

@@ -8,9 +8,9 @@ from mathutils import Vector
 
 from ....utils import compute_density_invariant_geometric_center
 from ....core import BoneTypePlugin, register_bone_plugin
-from ....core.blend_remap import remap_blend_buffer_bones
+from ....legacy.v1_3_hair_compat import legacy_hair_whip_wave_annotations
 from .weighting import calculate_hair_chain_weights_vectorized
-from .ode import simulate_strand_nodes, simulate_hair_ode, eval_hair_chain_vertex_disp
+from .ode import simulate_strand_nodes
 from .hlsl import SIMULATE_HAIR_STRAND_HLSL, APPLY_HAIR_STRAND_HLSL, SIMULATE_STRAND_NODES_HLSL
 from .operators import OPERATOR_CLASSES as _STRAND_OPERATORS
 
@@ -93,16 +93,7 @@ class HairStrandBonePlugin(BoneTypePlugin):
                 description="뿌리와 각 마디가 최대로 휘어질 수 있는 허용 범위 배율입니다 (0.0이면 고정)",
                 default=1.00, min=0.0, max=3.0, step=5, precision=2,
             ),
-            "hair_whip": bpy.props.FloatProperty(
-                name="끝단 채찍 휘어짐",
-                description="레거시 호환용 파라미터",
-                default=0.90, min=0.0, max=3.0, step=5, precision=2,
-            ),
-            "hair_wave": bpy.props.FloatProperty(
-                name="S자 웨이브 파동",
-                description="레거시 호환용 파라미터",
-                default=0.65, min=0.0, max=3.0, step=5, precision=2,
-            ),
+            **legacy_hair_whip_wave_annotations(),
             "hair_tension": bpy.props.FloatProperty(
                 name="형태 복원 텐션",
                 description="원래 머리카락 실루엣으로 되돌아오는 탄성 강도입니다 (높을수록 단단히 유지)",
@@ -122,11 +113,6 @@ class HairStrandBonePlugin(BoneTypePlugin):
                 name="바람 살랑임",
                 description="정지 시 미풍과 이동 시 잔펄럭임 세기입니다 (0.0이면 무풍 순수 관성·중력)",
                 default=0.35, min=0.0, max=2.5, step=5, precision=2,
-            ),
-            "hair_head_cancel": bpy.props.FloatProperty(
-                name="고개 회전 상쇄",
-                description="고개 회전에 따른 보조 상쇄 계수입니다",
-                default=0.0, min=0.0, max=1.0, step=5, precision=2,
             ),
         }
 
@@ -348,43 +334,7 @@ class HairStrandBonePlugin(BoneTypePlugin):
                 colliders=params.get("hair_colliders"),
                 capsules=params.get("body_colliders"),
             )
-        return simulate_hair_ode(
-            b_st, anim_vel, yaw_rate, roll_rate, side_sign, idx, t, sub_dt,
-            stiff, damp, inertia, idle, speed,
-            hair_part="BACK",
-            chain_segments=params.get("chain_segments", 3),
-            stiffness=params.get("stiffness", 0.35),
-            hair_tension=params.get("hair_tension", speed),
-            hair_drag=params.get("hair_drag", params.get("damping", damp)),
-            hair_inertia=params.get("hair_inertia", inertia),
-            hair_wind=params.get("hair_wind", idle),
-            hair_whip=params.get("hair_whip", 0.90),
-            gravity_factor=params.get("gravity_factor", 0.0),
-            rest_root=params.get("rest_root", None),
-            rest_tip=params.get("rest_tip", None),
-        )
-
-    @classmethod
-    def apply_preview_vertex_displacement(cls, u_raw: float, b_st: dict, params: dict, right_vec=None, fwd_vec=None, up_vec=None):
-        return eval_hair_chain_vertex_disp(
-            u_raw,
-            b_st,
-            hair_part="BACK",
-            chain_segments=params.get("chain_segments", 3),
-            strength=params.get("hair_swing", params.get("strength", 1.0)),
-            hair_whip=params.get("hair_whip", 0.90),
-            hair_wave=params.get("hair_wave", 0.65),
-            hair_root_pin=params.get("hair_root_pin", 0.08),
-            stiffness=params.get("stiffness", 0.35),
-            gravity_factor=0.0,
-            right_vec=right_vec,
-            fwd_vec=fwd_vec,
-            up_vec=up_vec,
-        )
-
-    @classmethod
-    def resolve_shader_type_id(cls, params, is_pelvis_fallback: bool = False) -> int:
-        return cls.shader_type_id
+        return Vector((0.0, 0.0, 0.0))
 
     @classmethod
     def pack_shader_motion_config(cls, params) -> dict:
@@ -428,10 +378,6 @@ class HairStrandBonePlugin(BoneTypePlugin):
     @classmethod
     def get_shader_vertex_hlsl(cls) -> str:
         return APPLY_HAIR_STRAND_HLSL
-
-    @classmethod
-    def build_custom_blend_buffer(cls, orig_blend_path: str, out_blend_path: str) -> int:
-        return remap_blend_buffer_bones(orig_blend_path, out_blend_path, source_bones=(1, 12, 13), target_bone=0)
 
     @classmethod
     def resolve_anchor_targets(cls, c_w, sign_x: float, bi: int, char_z_min: float, char_height: float, is_back_bone: bool = False):

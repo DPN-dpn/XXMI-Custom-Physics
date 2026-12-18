@@ -23,7 +23,6 @@ from ..core import (
     get_bone_plugin,
     calculate_bridged_pair_weights,
     eval_bone_weight_at_point,
-    find_connected_islands,
     dilate_mask_topological,
     smooth_mesh_weights,
     normalize_overlapping_bone_weights,
@@ -32,7 +31,6 @@ from ..core import (
     enforce_radial_monotonic_non_penetration,
 )
 from .rig import (
-    BREAST_RIG_NAME,
     VG_BREAST_L,
     VG_BREAST_R,
     get_rig_bone_info,

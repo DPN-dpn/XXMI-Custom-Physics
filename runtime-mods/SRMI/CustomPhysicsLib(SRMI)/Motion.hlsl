@@ -11,9 +11,6 @@ struct Vertex {
 
 Texture1D<float4> IniParams : register(t120);
 StructuredBuffer<Vertex> LiveMesh : register(t50);
-StructuredBuffer<Vertex> BaseMesh : register(t52);
-StructuredBuffer<float> Weights : register(t53);
-RWStructuredBuffer<Vertex> Output : register(u5);
 RWStructuredBuffer<float4> PhysState : register(u6);
 
 StructuredBuffer<uint> PhysicsConfig : register(t55);
@@ -229,7 +226,7 @@ void SimulateHairBun(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, u
     }
 }
 
-// 4. 와이드 헤어 본 전용 (자연스러운 커튼 웨이브 + PBD 길이 불변 보존)
+// [Legacy < v1.3] 4. 와이드 헤어 본 폴백
 void SimulateHairSheet(
     BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b,
     inout float3 d1, inout float3 v1,
@@ -304,7 +301,6 @@ void SimulateHairSheet(
         P2 += v2 * sub_dt;
         P3 += v3 * sub_dt;
 
-        // PBD 세그먼트 길이 불변 투영
         float3 d01 = P1 - R0;
         float l01 = length(d01);
         float3 dir01 = (l01 > 1e-5) ? (d01 / l01) : dir_rest;
@@ -331,7 +327,7 @@ void SimulateHairSheet(
     d3 = P3 - R3;
 }
 
-// 3. 갈래형 헤어 본 전용 (아케이드 날개 실루엣 + 속도 양력 + 노면 진동 바운스 + 코너링 원심력)
+// [Legacy < v1.3] 3. 갈래형 헤어 본 폴백
 void SimulateHairStrand(
     BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b,
     float3 vanilla_dir, float vanilla_stimulus, float road_bounce, float turn_rate,
@@ -351,30 +347,22 @@ void SimulateHairStrand(
     float side = cfg.side_sign;
     float s = vanilla_stimulus;
 
-    // [모듈 C] 1. 아케이드 날개형 기본 실루엣 (Wing Silhouette: 양옆 25~35도 시원한 볼륨 전개)
-    // 얌전하게 밑으로 축 처지지 않고, 가만히 서 있거나 저속 주행 시에도 풍성하고 예쁜 A-to-Wing 자세 유지
     float wing_idle = max(0.40, cfg.idle_scale);
     float3 f_wing1 = float3(side * 0.06, 0.015, 0.015) * wing_idle;
     float3 f_wing2 = float3(side * 0.14, 0.035, 0.035) * wing_idle;
     float3 f_wing3 = float3(side * 0.24, 0.060, 0.060) * wing_idle;
 
-    // [모듈 C] 2. 속도 비례 공기역학 양력 (Aerodynamic Lift & Air Trail)
-    // 달릴 때 뒤로 밀리는 힘 + 위쪽(+Z)으로 활짝 솟구쳐 떠오르는 양력(Lift) + 익폭 확장(Spread)
     float3 f_trail = vanilla_dir * (s * 0.35 * max(0.4, cfg.inertia_scale));
-    f_trail.y = max(0.0, f_trail.y); // 몸통 전방 파고듦 원천 차단
+    f_trail.y = max(0.0, f_trail.y);
 
     float lift_power = (s * s) * 0.22 * max(0.5, cfg.inertia_scale);
     float3 f_lift = float3(0.0, 0.0, lift_power);
     float3 f_spread = float3(side * (s * 0.10), 0.0, 0.0);
     float3 f_aero = f_trail + f_lift + f_spread;
 
-    // [모듈 A 융합] 3. 노면 진동 바운스 연동 (Road Bounce Resonance: 스쿠터 덜컹거림에 맞춰 통통 튐)
     float3 f_bounce = float3(0.0, 0.0, road_bounce);
-
-    // [모듈 A 융합] 4. 코너링 횡방향 원심력 (Centrifugal Sway)
     float3 f_turn = float3(-turn_rate * 0.15, 0.0, 0.0);
 
-    // 5. 다관절 펄럭임 파동 (Flapping Flutter Wave)
     float wave_freq = (2.2 + s * 2.5) * max(0.4, cfg.speed);
     float t_flapp = time * wave_freq;
     float p1 = t_flapp + side * 0.50;
@@ -386,12 +374,10 @@ void SimulateHairStrand(
     float3 flapp2 = float3(sin(p2) * 0.80, cos(p2 * 0.80) * 1.00, sin(p2 * 1.20) * 0.60) * flapp_amp;
     float3 flapp3 = float3(sin(p3) * 1.40, cos(p3 * 0.80) * 1.60, sin(p3 * 1.20) * 1.00) * flapp_amp;
 
-    // 6. 각 마디별 점진적 목표 변위 합성 (뿌리는 탄탄하게, 끝단으로 갈수록 크게 증폭)
     float3 target_disp1 = f_wing1 + f_aero * 0.25 + f_bounce * 0.25 + flapp1 + f_turn * 0.25;
     float3 target_disp2 = f_wing2 + f_aero * 0.65 + f_bounce * 0.65 + flapp2 + f_turn * 0.65;
     float3 target_disp3 = f_wing3 + f_aero * 1.20 + f_bounce * 1.35 + flapp3 + f_turn * 1.00;
 
-    // 7. 구면 호(Arc) 곡률 보정 (수평으로 날리는 만큼 위로 들려 길이가 절대 늘어나지 않음: Zero Stretch)
     float h1 = length(target_disp1.xy);
     float h2 = length(target_disp2.xy);
     float h3 = length(target_disp3.xy);
@@ -400,7 +386,6 @@ void SimulateHairStrand(
     target_disp2.z += (h2 * h2) / (2.0 * max(0.40, L1 + L2));
     target_disp3.z += (h3 * h3) / (2.0 * max(0.60, chain_len));
 
-    // 8. 2차 스프링-감쇠 물리 적분 (마디 간 굽힘 탄성으로 각목화 원천 방지 및 우아한 포물선 형성)
     float omega = 12.0;
     float k_spring = omega * omega;
     float c_damp = 2.0 * omega * 0.65;
@@ -422,7 +407,6 @@ void SimulateHairStrand(
         d2 += v2 * sub_dt;
         d3 += v3 * sub_dt;
 
-        // 마디별 최대 회절각 안전 클램프
         float max_d1 = L1 * 0.75;
         float max_d2 = (L1 + L2) * 0.85;
         float max_d3 = chain_len * 0.95;
@@ -1119,157 +1103,6 @@ float3 StabilizeActorDelta(float3 measured, float3 root, float time, float dt, u
 }
 
 
-float3 ApplyDisp_Bust(uint b, float w, float3 v_pos) {
-    uint base_slot = b * 8;
-    float3 disp_1 = PhysState[base_slot + 0].xyz;
-    float4 p0 = BONE_PARAM0(b);
-    float v_scale = (p0.x > 0.0001 || p0.y > 0.0001) ? p0.x : 1.0;
-    float l_scale = (p0.x > 0.0001 || p0.y > 0.0001) ? p0.y : 1.0;
-    disp_1 = float3(disp_1.x * l_scale, disp_1.y, disp_1.z * v_scale);
-    return disp_1 * (w * BONE_SCALE(b));
-}
-
-float3 ApplyDisp_HairAhoge(uint b, float w, float3 v_pos) {
-    uint base_slot = b * 8;
-    float3 disp_1 = PhysState[base_slot + 0].xyz;
-    float4 p0 = BONE_PARAM0(b); // .x=whip, .y=wave, .z=root_pin, .w=stiff
-    float u_raw = saturate(w / PEAK_WEIGHT(b));
-    float r_pin = p0.z;
-    float u = (r_pin > 0.001) ? saturate((u_raw - r_pin) / max(0.05, 1.0 - r_pin)) : u_raw;
-
-    float3 disp_2 = PhysState[base_slot + 3].xyz;
-    float3 disp_3 = PhysState[base_slot + 5].xyz;
-
-    float whip_gain = clamp(p0.x, 0.2, 1.8);
-    float3 d_stage3 = disp_3 * (0.85 + 0.30 * whip_gain);
-
-    // C1 연속 구분적 스무스스텝(Smoothstep) 체인 보간
-    float3 d_blend;
-    if (u <= 0.333333) {
-        float t = u * 3.0;
-        float s = t * t * (3.0 - 2.0 * t);
-        d_blend = disp_1 * s;
-    } else if (u <= 0.666667) {
-        float t = (u - 0.333333) * 3.0;
-        float s = t * t * (3.0 - 2.0 * t);
-        d_blend = lerp(disp_1, disp_2, s);
-    } else {
-        float t = (u - 0.666667) * 3.0;
-        float s = t * t * (3.0 - 2.0 * t);
-        d_blend = lerp(disp_2, d_stage3, s);
-    }
-
-    float st = clamp(BONE_SCALE(b) * PEAK_WEIGHT(b), 0.5, 1.35);
-    return d_blend * st;
-}
-
-float3 ApplyDisp_HairBun(uint b, float w, float3 v_pos) {
-    uint base_slot = b * 8;
-    float3 disp_1 = PhysState[base_slot + 0].xyz;
-    return disp_1 * (w * BONE_SCALE(b));
-}
-
-float3 ApplyDisp_HairSheet(uint b, float w, float3 v_pos) {
-    uint base_slot = b * 8;
-    float3 disp_1 = PhysState[base_slot + 0].xyz;
-    float3 disp_2 = PhysState[base_slot + 3].xyz;
-    float3 disp_3 = PhysState[base_slot + 5].xyz;
-
-    float u = saturate(w / PEAK_WEIGHT(b));
-
-    // C1 연속 구분적 스무스스텝(Smoothstep) 체인 보간
-    float3 d_blend;
-    if (u <= 0.333333) {
-        float t = u * 3.0;
-        float s = t * t * (3.0 - 2.0 * t);
-        d_blend = disp_1 * s;
-    } else if (u <= 0.666667) {
-        float t = (u - 0.333333) * 3.0;
-        float s = t * t * (3.0 - 2.0 * t);
-        d_blend = lerp(disp_1, disp_2, s);
-    } else {
-        float t = (u - 0.666667) * 3.0;
-        float s = t * t * (3.0 - 2.0 * t);
-        d_blend = lerp(disp_2, disp_3, s);
-    }
-
-    return d_blend;
-}
-
-float3 ApplyDisp_HairStrand(uint b, float w, float3 v_pos) {
-    uint base_slot = b * 8;
-    float3 disp_1 = PhysState[base_slot + 0].xyz;
-    float3 disp_2 = PhysState[base_slot + 3].xyz;
-    float3 disp_3 = PhysState[base_slot + 5].xyz;
-
-    float u = saturate(w / PEAK_WEIGHT(b));
-
-    // C1 연속 구분적 스무스스텝(Smoothstep) 체인 보간 (단면 수축 및 비틀림 100% 방지)
-    float3 d_blend;
-    if (u <= 0.333333) {
-        float t = u * 3.0;
-        float s = t * t * (3.0 - 2.0 * t);
-        d_blend = disp_1 * s;
-    } else if (u <= 0.666667) {
-        float t = (u - 0.333333) * 3.0;
-        float s = t * t * (3.0 - 2.0 * t);
-        d_blend = lerp(disp_1, disp_2, s);
-    } else {
-        float t = (u - 0.666667) * 3.0;
-        float s = t * t * (3.0 - 2.0 * t);
-        d_blend = lerp(disp_2, disp_3, s);
-    }
-
-    return d_blend;
-}
-
-float3 ApplyDisp_Hip(uint b, float w, float3 v_pos) {
-    uint base_slot = b * 8;
-    float3 disp_1 = PhysState[base_slot + 0].xyz;
-    float3 raw_disp = disp_1;
-    float raw_len = length(raw_disp);
-    if (raw_len > 1e-5) {
-        float max_hip_disp = 0.015;
-        float sat_len = max_hip_disp * (raw_len / (raw_len + max_hip_disp * 0.85));
-        raw_disp *= (sat_len / raw_len);
-    }
-    float3 hip_arc = float3(
-        raw_disp.x,
-        max(0.0, raw_disp.y * 0.25) + abs(raw_disp.z) * 0.16 - raw_disp.z * 0.08,
-        raw_disp.z
-    );
-    float4 p0 = BONE_PARAM0(b);
-    float v_scale = (p0.x > 0.0001 || p0.y > 0.0001) ? p0.x : 1.0;
-    float l_scale = (p0.x > 0.0001 || p0.y > 0.0001) ? p0.y : 1.0;
-    hip_arc = float3(hip_arc.x * l_scale, hip_arc.y, hip_arc.z * v_scale);
-    return hip_arc * (w * BONE_SCALE(b));
-}
-
-
-float3 ApplyDisp_Skirt(uint b, float w, float3 v_pos)
-{
-    return PhysState[b * 8].xyz * (BONE_SCALE(b) * w);
-}
-
-
-float3 ApplyDisp_Tail(uint b, float w, float3 v_pos)
-{
-    return PhysState[b * 8].xyz * (BONE_SCALE(b) * w);
-}
-
-
-float3 ApplyBoneDisplacement(uint b, float w, float3 v_pos) {
-    uint bt = BONE_TYPE(b);
-    if (bt == 1) return ApplyDisp_Hip(b, w, v_pos);
-    if (bt == 2) return ApplyDisp_HairStrand(b, w, v_pos);
-    if (bt == 3) return ApplyDisp_HairSheet(b, w, v_pos);
-    if (bt == 4) return ApplyDisp_HairBun(b, w, v_pos);
-    if (bt == 5) return ApplyDisp_HairAhoge(b, w, v_pos);
-    if (bt == 6) return ApplyDisp_Skirt(b, w, v_pos);
-    if (bt == 7) return ApplyDisp_Tail(b, w, v_pos);
-    return ApplyDisp_Bust(b, w, v_pos);
-}
-
 void UpdateMotion() {
         float time = IniParams.Load(int2(87, 0)).x;
 
@@ -1394,228 +1227,6 @@ SimulateHairStrand(cfg, raw_vel, time, sub_dt, b, -raw_vel / max(root_speed, 1e-
         }
 }
 
-
-StructuredBuffer<float4> MorphFrames : register(t57);
-
-bool HasMorphFrames(uint count)
-{
-    uint rows, stride;
-    MorphFrames.GetDimensions(rows, stride);
-    return rows == count * 2 + 1 && MorphFrames[0].x == 31415.0;
-}
-
-void BlendMorphSwing(uint bone, float weight, float3 drive, inout float4 real, inout float4 dual)
-{
-    float4 frame = MorphFrames[1 + bone * 2];
-    float4 axis = MorphFrames[2 + bone * 2];
-    float3 offset = (drive - axis.xyz * dot(axis.xyz, drive)) / frame.w;
-    float slope = length(offset);
-    if (slope < 1e-10)
-        return;
-    float3 target = normalize(axis.xyz + offset * min(1.0, axis.w / slope));
-    float4 rotation = normalize(float4(cross(axis.xyz, target), 1.0 + dot(axis.xyz, target)));
-    real += weight * (rotation - float4(0, 0, 0, 1));
-    dual.xyz += weight * cross(frame.xyz, rotation.xyz);
-}
-
-float3 MorphSquashOffset(uint bone, float weight, float3 drive, float3 pos)
-{
-    float4 frame = MorphFrames[1 + bone * 2];
-    float sz = 1.0 + clamp(-drive.z * 1.4, -0.045, 0.045);
-    float sxy = rsqrt(max(sz, 0.5));
-    float3 rel = pos - frame.xyz;
-    return rel * (float3(sxy, sxy, sz) - 1.0) * weight;
-}
-
-float3 RotateMorphVector(float3 direction, float4 q)
-{
-    return direction + 2.0 * cross(q.xyz, cross(q.xyz, direction) + q.w * direction);
-}
-
-void ApplyMorphSwing(inout Vertex v, float4 real, float4 dual)
-{
-    float scale = rcp(length(real));
-    float4 q = real * scale;
-    float4 d = dual * scale;
-    d -= q * dot(q, d);
-    float3 translation = 2.0 * (q.w * d.xyz - d.w * q.xyz + cross(q.xyz, d.xyz));
-    v.position = RotateMorphVector(v.position, q) + translation;
-    v.normal = RotateMorphVector(v.normal, q);
-    v.tangent.xyz = RotateMorphVector(v.tangent.xyz, q);
-#ifdef XXMI_VERTEX_STRIDE_56
-    v.tangent1.xyz = RotateMorphVector(v.tangent1.xyz, q);
-#endif
-}
-
-
-
-bool ChainNodesReady(uint b)
-{
-    return HasChainNodeState(b) && PhysState[ChainNodeStateBase(b)].w == 2.0;
-}
-
-float4 AccumulateChainRotation(float4 parent, float3 angle)
-{
-    float magnitude = length(angle);
-    float halfAngle = magnitude * 0.5;
-    float4 local = float4(angle * (sin(halfAngle) / max(magnitude, 1e-8)), cos(halfAngle));
-    float3 v = parent.w * local.xyz + local.w * parent.xyz + cross(parent.xyz, local.xyz);
-    return normalize(float4(v, parent.w * local.w - dot(parent.xyz, local.xyz)));
-}
-
-float3 RigidChainDisplacement(uint b, uint count, float weight)
-{
-    uint base = 1 + b * 9;
-    float node = saturate(weight / PEAK_WEIGHT(b)) * count;
-    float4 rotation = float4(0, 0, 0, 1);
-    float3 shift = 0;
-    for (uint i = 0; i < count; ++i) {
-        float fraction = saturate(node - i);
-        if (fraction <= 0) break;
-        float3 edge = ChainFrames[base + i + 1].xyz - ChainFrames[base + i].xyz;
-        rotation = AccumulateChainRotation(rotation, ChainNodeOffset(b, i) * ChainFrames[base + 1].w);
-        shift += (RotateMorphVector(edge, rotation) - edge) * fraction;
-    }
-    return shift;
-}
-
-float3 SkinAuthoredChain(uint b, uint count, float weight, float3 position)
-{
-    uint base = 1 + b * 9;
-    float totalLength = 0;
-    for (uint index = 0; index < count; ++index)
-        totalLength += distance(ChainFrames[base + index].xyz, ChainFrames[base + index + 1].xyz);
-
-    float3 posed[9];
-    float4 rotations[8];
-    posed[0] = ChainFrames[base].xyz;
-    float3 previousDrive = 0;
-    float lengthSoFar = 0;
-    float nearest = 3.402823e+38;
-    uint selected = 0;
-    float fraction = 0;
-    float selectedArc = 0;
-    float3 radial = 0;
-    float peak = PEAK_WEIGHT(b);
-#ifdef XXMI_WORLD_CHAIN_FOLLOW
-    uint followBase = 25 * NUM_BONES + 27 + 25 * b;
-    uint rows, stride;
-    PhysState.GetDimensions(rows, stride);
-    bool useFollow = false;
-    if (rows >= followBase + 25)
-        useFollow = PhysState[followBase].w == 1;
-#endif
-    bool useNodes = ChainNodesReady(b);
-    float4 parentRotation = float4(0, 0, 0, 1);
-    for (uint s = 0; s < count; ++s) {
-        float3 start = ChainFrames[base + s].xyz;
-        float3 edge = ChainFrames[base + s + 1].xyz - start;
-        float segmentLength = length(edge);
-        if (segmentLength < 1e-5)
-            return 0;
-        float3 axis = edge / segmentLength;
-        float u = saturate(dot(position - start, axis) / segmentLength);
-        float3 offset = position - (start + u * edge);
-        float metric = dot(offset, offset);
-        if (metric < nearest) {
-            nearest = metric;
-            selected = s;
-            fraction = u;
-            selectedArc = lengthSoFar + u * segmentLength;
-            radial = offset;
-        }
-        lengthSoFar += segmentLength;
-        if (useNodes) {
-            parentRotation = AccumulateChainRotation(parentRotation, ChainNodeOffset(b, s) * ChainFrames[base + 1].w);
-#ifdef XXMI_WORLD_CHAIN_FOLLOW
-            if (useFollow) parentRotation = PhysState[followBase + 17 + s];
-#endif
-            rotations[s] = parentRotation;
-            posed[s + 1] = posed[s] + RotateMorphVector(edge, parentRotation);
-        } else {
-            float3 drive = ChainFrames[base + 1].w *
-                ApplyBoneDisplacement(b, peak * saturate(lengthSoFar / totalLength), position);
-            float3 slope = (drive - previousDrive) / segmentLength;
-            slope -= axis * dot(axis, slope);
-            slope *= min(1.0, 0.7 / max(1e-12, length(slope)));
-            float3 direction = normalize(axis + slope);
-            rotations[s] = normalize(float4(cross(axis, direction), 1.0 + dot(axis, direction)));
-            posed[s + 1] = posed[s] + direction * segmentLength;
-            previousDrive = drive;
-        }
-    }
-    // q and -q describe the same pose. Align adjacent segments before blending.
-    for (uint joint = 1; joint < count; ++joint) {
-        if (dot(rotations[joint - 1], rotations[joint]) < 0)
-            rotations[joint] = -rotations[joint];
-    }
-    float4 startRotation = rotations[selected];
-    float4 endRotation = startRotation;
-    if (selected > 0) startRotation = normalize(startRotation + rotations[selected - 1]);
-    if (selected + 1 < count) endRotation = normalize(endRotation + rotations[selected + 1]);
-    float4 rotation = normalize(lerp(startRotation, endRotation, fraction));
-    float3 center = lerp(posed[selected], posed[selected + 1], fraction);
-    float transition = ChainFrames[base + 2].w;
-    float rootBlend = transition > 0 ? smoothstep(0.0, transition, selectedArc) : 1.0;
-    return (center + RotateMorphVector(radial, rotation) - position) * saturate(weight / peak) * rootBlend;
-}
-
-
-void DeformVertex(uint i) {
-    Vertex v = BaseMesh[i];
-    uint weight_offset = i * (NUM_BONES + 1);
-    bool rigid = Weights[weight_offset + NUM_BONES] >= 0.5;
-
-    float3 total_disp = float3(0.0, 0.0, 0.0);
-    float3 chain_disp = 0;
-    float chain_weight = 0;
-    float sum_w = 0.0;
-    bool has_frames = HasMorphFrames(NUM_BONES);
-    float4 morph_real = float4(0, 0, 0, 1);
-    float4 morph_dual = 0;
-
-    for (uint b = 0; b < NUM_BONES; b++) {
-        float w = Weights[weight_offset + b];
-        if (w > 0.0001) {
-            uint chain_count = ChainSegmentCount(b, NUM_BONES);
-            if (chain_count > 0 && !rigid) {
-                chain_disp += SkinAuthoredChain(b, chain_count, w, v.position);
-                chain_weight += saturate(w / PEAK_WEIGHT(b));
-            } else if (chain_count > 0 && ChainNodesReady(b)) {
-                total_disp += RigidChainDisplacement(b, chain_count, w);
-            } else if (has_frames && MorphFrames[1 + b * 2].w > 1e-5) {
-                float3 morph_drive = ApplyBoneDisplacement(b, 1.0, v.position);
-                BlendMorphSwing(b, w, morph_drive, morph_real, morph_dual);
-                if (!rigid) {
-                    total_disp += MorphSquashOffset(b, w, morph_drive, v.position);
-                }
-            } else {
-                total_disp += ApplyBoneDisplacement(b, w, v.position);
-            }
-            sum_w += w;
-        }
-    }
-
-    if (sum_w > 0.0001) {
-        if (has_frames) ApplyMorphSwing(v, morph_real, morph_dual);
-        float d_len = length(total_disp);
-        if (d_len > MAX_DISP && d_len > 1e-5) {
-            total_disp = (total_disp / d_len) * MAX_DISP;
-        }
-
-        total_disp += chain_disp / max(1.0, chain_weight);
-        v.position += total_disp;
-
-        if (!rigid) {
-            v.normal = normalize(v.normal + total_disp * 2.5);
-        }
-        if (!all(isfinite(v.position)) || !all(isfinite(v.normal))) {
-            v = BaseMesh[i];
-        }
-    }
-
-    Output[i] = v;
-}
 [numthreads(1, 1, 1)]
 void main() {
     UpdateMotion();

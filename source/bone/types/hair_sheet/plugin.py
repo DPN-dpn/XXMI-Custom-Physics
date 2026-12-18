@@ -10,10 +10,8 @@ from mathutils import Vector
 
 from ....utils import compute_density_invariant_geometric_center
 from ....core import BoneTypePlugin, register_bone_plugin
-from ....core.blend_remap import remap_blend_buffer_bones
 from ....core.math_weights import calculate_chain_polyline_weights
 from .weighting import compute_sheet_curtain_weights as _compute_sheet_curtain_weights
-from .ode import simulate_sheet_ode, eval_sheet_vertex_disp
 from .hlsl import SIMULATE_HAIR_SHEET_HLSL, APPLY_HAIR_SHEET_HLSL
 from .operators import OPERATOR_CLASSES as _SHEET_OPERATORS
 
@@ -382,39 +380,10 @@ class HairSheetBonePlugin(BoneTypePlugin):
                 b_st, params["authored_chain"], anim_vel, t, sub_dt * 4,
                 cls.pack_shader_motion_config(params),
                 head_turn=Vector((roll_rate, 0, yaw_rate)) * (sub_dt * 4),
-                wide=True,
                 colliders=params.get("hair_colliders"),
                 capsules=params.get("body_colliders"),
             )
-        return simulate_sheet_ode(
-            b_st=b_st, anim_vel=anim_vel, yaw_rate=yaw_rate, roll_rate=roll_rate,
-            side_sign=side_sign, idx=idx, t=t, sub_dt=sub_dt,
-            stiff=stiff, damp=damp, inertia=inertia, idle=idle, speed=speed,
-            hair_part='BACK', chain_segments=params.get("chain_segments", 3),
-            stiffness=params.get("stiffness", 0.35),
-            hair_tension=params.get("hair_tension", None),
-            hair_drag=params.get("hair_drag", None),
-            hair_inertia=params.get("hair_inertia", None),
-            hair_wind=params.get("hair_wind", None),
-            hair_whip=params.get("hair_whip", 0.90),
-            gravity_factor=0.0,
-            rest_root=params.get("rest_root", None),
-            rest_tip=params.get("rest_tip", None),
-        )
-
-    @classmethod
-    def apply_preview_vertex_displacement(cls, u_raw: float, b_st: dict, params: dict, right_vec=None, fwd_vec=None, up_vec=None):
-        return eval_sheet_vertex_disp(
-            u_raw=u_raw, b_st=b_st, hair_part='BACK',
-            chain_segments=params.get("chain_segments", 3),
-            strength=cls.get_effective_strength(params),
-            hair_whip=params.get("hair_whip", 0.90),
-            hair_wave=params.get("hair_wave", 0.65),
-            hair_root_pin=params.get("hair_root_pin", 0.08),
-            stiffness=params.get("stiffness", 0.35),
-            gravity_factor=0.0,
-            right_vec=right_vec, fwd_vec=fwd_vec, up_vec=up_vec,
-        )
+        return Vector((0.0, 0.0, 0.0))
 
     @classmethod
     def pack_shader_motion_config(cls, p: dict) -> dict:
@@ -460,10 +429,6 @@ class HairSheetBonePlugin(BoneTypePlugin):
     @classmethod
     def get_shader_vertex_hlsl(cls) -> str:
         return APPLY_HAIR_SHEET_HLSL
-
-    @classmethod
-    def build_custom_blend_buffer(cls, orig_blend_path: str, out_blend_path: str) -> int:
-        return remap_blend_buffer_bones(orig_blend_path, out_blend_path, source_bones=(1, 12, 13), target_bone=0)
 
     @classmethod
     def resolve_anchor_targets(cls, c_w, sign_x: float, bi: int, char_z_min: float, char_height: float, is_back_bone: bool = False):

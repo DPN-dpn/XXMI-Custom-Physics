@@ -6,9 +6,8 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
-from ....utils import compute_density_invariant_geometric_center, world_vertex_positions
+from ....utils import compute_density_invariant_geometric_center
 from ....core import BoneTypePlugin, register_bone_plugin
-from ....core.blend_remap import remap_blend_buffer_bones
 from ....core.math_weights import calculate_chain_polyline_weights
 from .ode import simulate_ahoge_ode, eval_ahoge_vertex_disp
 from .hlsl import SIMULATE_HAIR_AHOGE_HLSL, APPLY_HAIR_AHOGE_HLSL
@@ -63,7 +62,6 @@ class HairAhogeBonePlugin(BoneTypePlugin):
         layout.separator()
         layout.prop(target, "hair_swing", text="튀어오름 진폭")
         layout.prop(target, "hair_whip", text="끝단 채찍 반동")
-        layout.prop(target, "hair_wave", text="안테나 웨이브")
         layout.prop(target, "hair_tension", text="줄기 복원 텐션")
         layout.prop(target, "hair_drag", text="공기 감쇠")
         layout.prop(target, "hair_inertia", text="고개·이동 관성")
@@ -412,10 +410,6 @@ class HairAhogeBonePlugin(BoneTypePlugin):
     @classmethod
     def get_shader_vertex_hlsl(cls) -> str:
         return APPLY_HAIR_AHOGE_HLSL
-
-    @classmethod
-    def build_custom_blend_buffer(cls, orig_blend_path: str, out_blend_path: str) -> int:
-        return remap_blend_buffer_bones(orig_blend_path, out_blend_path, source_bones=(1, 12, 13), target_bone=0)
 
     @classmethod
     def resolve_anchor_targets(cls, c_w, sign_x: float, bi: int, char_z_min: float, char_height: float, is_back_bone: bool = False):

@@ -177,59 +177,6 @@ class XXMI_OT_rigid_item_assign(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class XXMI_OT_rigid_item_remove_verts(bpy.types.Operator):
-    bl_idname = "object.xxmi_rigid_item_remove_verts"
-    bl_label = "선택 정점 강체 제외"
-    bl_description = "현재 선택된 정점을 이 강체 슬롯에서 제외합니다"
-    bl_options = {'REGISTER', 'UNDO'}
-
-    @classmethod
-    def poll(cls, context):
-        props = context.scene.xxmi_custom_physics_props
-        return 0 <= props.rigid_item_index < len(props.rigid_items)
-
-    def execute(self, context):
-        props = context.scene.xxmi_custom_physics_props
-        item = props.rigid_items[props.rigid_item_index]
-        data = get_rigid_data(item)
-
-        target_objs = get_target_mesh_objects(context)
-        was_edit = (context.mode == 'EDIT_MESH')
-        if was_edit:
-            ensure_all_objects_in_object_mode(context)
-
-        removed_total = 0
-        for obj in target_objs:
-            if obj.name not in data:
-                continue
-            mesh = obj.data
-            n_verts = len(mesh.vertices)
-            sel_mask = np.zeros(n_verts, dtype=bool)
-            mesh.vertices.foreach_get("select", sel_mask)
-            sel_indices = set(np.nonzero(sel_mask)[0].tolist())
-            if not sel_indices:
-                continue
-
-            current_set = set(data[obj.name])
-            to_remove = current_set.intersection(sel_indices)
-            if to_remove:
-                current_set.difference_update(to_remove)
-                data[obj.name] = sorted(list(current_set))
-                removed_total += len(to_remove)
-                vg_rigid = obj.vertex_groups.get(VG_RIGID)
-                if vg_rigid:
-                    vg_rigid.remove(list(to_remove))
-
-        if was_edit:
-            for obj in target_objs:
-                context.view_layer.objects.active = obj
-                bpy.ops.object.mode_set(mode='EDIT')
-
-        set_rigid_data(item, data)
-        self.report({'INFO'}, f"'{item.name}' 슬롯에서 {removed_total}개 정점을 제외했습니다.")
-        return {'FINISHED'}
-
-
 class XXMI_OT_rigid_item_select_verts(bpy.types.Operator):
     bl_idname = "object.xxmi_rigid_item_select_verts"
     bl_label = "강체 정점 선택"
@@ -348,7 +295,6 @@ classes = (
     XXMI_OT_rigid_item_add,
     XXMI_OT_rigid_item_remove,
     XXMI_OT_rigid_item_assign,
-    XXMI_OT_rigid_item_remove_verts,
     XXMI_OT_rigid_item_select_verts,
     XXMI_OT_rigid_toggle_target_bone,
 )
@@ -358,7 +304,6 @@ _PROTECTED_CLASSES = (
     XXMI_OT_rigid_item_add,
     XXMI_OT_rigid_item_remove,
     XXMI_OT_rigid_item_assign,
-    XXMI_OT_rigid_item_remove_verts,
 )
 
 

@@ -1,10 +1,8 @@
-from . import data
 from . import operators
 from . import display
 from . import panel
 
 modules = [
-    data,
     operators,
     display,
     panel,

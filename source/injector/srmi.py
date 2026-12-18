@@ -121,7 +121,7 @@ def export_vertex_physics_config_srmi(export_dir, idx, vertex_count, props, peak
     stride_define = "#define XXMI_VERTEX_STRIDE_56 1\n" if vertex_stride == 56 else ""
     extra_vertex_field = "\n    float4 tangent1;" if vertex_stride == 56 else ""
 
-    hlsl_code = f"""// ============================================================================
+    common_header = f"""// ============================================================================
 // XXMI Custom Physics - SRMI Compute Shader (Modular Plugin Architecture)
 #define XXMI_WORLD_CHAIN_FOLLOW 1
 #define XXMI_SRMI_DRAW_FRAME 1
@@ -131,12 +131,11 @@ struct Vertex {{
     float3 normal;
     float4 tangent;{extra_vertex_field}
 }};
+"""
 
+    motion = f"""{common_header}
 Texture1D<float4> IniParams : register(t120);
 StructuredBuffer<Vertex> LiveMesh : register(t50);
-StructuredBuffer<Vertex> BaseMesh : register(t52);
-StructuredBuffer<float> Weights : register(t53);
-RWStructuredBuffer<Vertex> Output : register(u5);
 RWStructuredBuffer<float4> PhysState : register(u6);
 
 {config.hlsl()}
@@ -147,14 +146,6 @@ RWStructuredBuffer<float4> PhysState : register(u6);
 {plugin_motion_hlsl}
 
 {ACTOR_MOTION_HLSL}
-
-{plugin_vertex_hlsl}
-
-float3 ApplyBoneDisplacement(uint b, float w, float3 v_pos) {{
-    uint bt = BONE_TYPE(b);
-{vertex_dispatch_hlsl}
-    return {default_vertex_call};
-}}
 
 void UpdateMotion() {{
         float time = IniParams.Load(int2(87, 0)).x;
@@ -263,6 +254,31 @@ void UpdateMotion() {{
         }}
 }}
 
+[numthreads(1, 1, 1)]
+void main() {{
+    UpdateMotion();
+}}
+"""
+
+    deform = f"""{common_header}
+StructuredBuffer<Vertex> BaseMesh : register(t52);
+StructuredBuffer<float> Weights : register(t53);
+RWStructuredBuffer<Vertex> Output : register(u5);
+RWStructuredBuffer<float4> PhysState : register(u6);
+
+{config.hlsl()}
+
+{CHAIN_FRAMES_HLSL}
+{CHAIN_NODE_STATE_HLSL}
+
+{plugin_vertex_hlsl}
+
+float3 ApplyBoneDisplacement(uint b, float w, float3 v_pos) {{
+    uint bt = BONE_TYPE(b);
+{vertex_dispatch_hlsl}
+    return {default_vertex_call};
+}}
+
 {MORPH_SWING_HLSL}
 
 {CHAIN_SKINNING_HLSL}
@@ -322,13 +338,8 @@ void DeformVertex(uint i) {{
 
     Output[i] = v;
 }}
-"""
-    motion = hlsl_code + f"""[numthreads(1, 1, 1)]
-void main() {{
-    UpdateMotion();
-}}
-"""
-    deform = hlsl_code + f"""[numthreads({DEFORM_THREADS}, 1, 1)]
+
+[numthreads({DEFORM_THREADS}, 1, 1)]
 void main(uint3 threadID : SV_DispatchThreadID) {{
     for (uint i = threadID.x; i < VERTEX_COUNT; i += {DEFORM_THREADS * DEFORM_GROUPS}) {{
         DeformVertex(i);

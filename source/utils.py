@@ -1,15 +1,10 @@
 import bpy
-from mathutils import Vector, Matrix
+from mathutils import Vector
 
-PHYSICS_VG_NAME = "XXMI_Physics"
 ROLE_RIGID_VG = "XXMI_Role_Rigid"
-ROLE_STATIC_VG = "XXMI_Role_Static"
-BONE_VG_PREFIX = "XXMI_PB_"
 RIG_DEFAULT_NAME = "XXMI_Physics_Rig"
 PREVIEW_SK_NAME = "XXMI_Physics_Preview"
 PREVIEW_BASIS_TAG = "_xxmi_temp_basis"
-MERGE_MAT_PREFIX = "XXMI_Part_"
-MERGE_META_KEY = "xxmi_merged_parts_meta"
 
 
 def ensure_object_visible(context, obj):
@@ -140,25 +135,6 @@ def get_local_axes(obj):
     except Exception:
         pass
     return Vector((0.0, 0.0, 1.0)), Vector((1.0, 0.0, 0.0)), Vector((0.0, -1.0, 0.0))
-
-
-def point_segment_dist_and_t(p, a, b):
-    """점 p와 선분 a-b 사이의 최단 거리 및 선분 위 위치 비율 t (0.0=head, 1.0=tail)를 반환합니다."""
-    ab = b - a
-    len_sq = ab.length_squared
-    if len_sq < 1e-8:
-        return (p - a).length, 0.0
-    t = (p - a).dot(ab) / len_sq
-    t_clamped = max(0.0, min(1.0, t))
-    proj = a + ab * t_clamped
-    return (p - proj).length, t_clamped
-
-
-def axis_angle_matrix(axis, angle):
-    """단위 축 벡터 axis와 라디안 각도 angle에 대한 3x3 회전 행렬을 반환합니다."""
-    if abs(angle) < 1e-6 or axis.length_squared < 1e-8:
-        return Matrix.Identity(3)
-    return Matrix.Rotation(angle, 3, axis)
 
 
 def compute_density_invariant_geometric_center(pts, n_bins=16):

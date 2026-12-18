@@ -236,7 +236,7 @@ void SimulateHairBun(BoneConfig cfg, float3 raw_vel, float time, float sub_dt, u
     }
 }
 
-// 4. 와이드 헤어 본 전용 (자연스러운 커튼 웨이브 + PBD 길이 불변 보존)
+// [Legacy < v1.3] 4. 와이드 헤어 본 폴백
 void SimulateHairSheet(
     BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b,
     inout float3 d1, inout float3 v1,
@@ -311,7 +311,6 @@ void SimulateHairSheet(
         P2 += v2 * sub_dt;
         P3 += v3 * sub_dt;
 
-        // PBD 세그먼트 길이 불변 투영
         float3 d01 = P1 - R0;
         float l01 = length(d01);
         float3 dir01 = (l01 > 1e-5) ? (d01 / l01) : dir_rest;
@@ -338,7 +337,7 @@ void SimulateHairSheet(
     d3 = P3 - R3;
 }
 
-// 3. 갈래형 헤어 본 전용 (아케이드 날개 실루엣 + 속도 양력 + 노면 진동 바운스 + 코너링 원심력)
+// [Legacy < v1.3] 3. 갈래형 헤어 본 폴백
 void SimulateHairStrand(
     BoneConfig cfg, float3 raw_vel, float time, float sub_dt, uint b,
     float3 vanilla_dir, float vanilla_stimulus, float road_bounce, float turn_rate,
@@ -358,30 +357,22 @@ void SimulateHairStrand(
     float side = cfg.side_sign;
     float s = vanilla_stimulus;
 
-    // [모듈 C] 1. 아케이드 날개형 기본 실루엣 (Wing Silhouette: 양옆 25~35도 시원한 볼륨 전개)
-    // 얌전하게 밑으로 축 처지지 않고, 가만히 서 있거나 저속 주행 시에도 풍성하고 예쁜 A-to-Wing 자세 유지
     float wing_idle = max(0.40, cfg.idle_scale);
     float3 f_wing1 = float3(side * 0.06, 0.015, 0.015) * wing_idle;
     float3 f_wing2 = float3(side * 0.14, 0.035, 0.035) * wing_idle;
     float3 f_wing3 = float3(side * 0.24, 0.060, 0.060) * wing_idle;
 
-    // [모듈 C] 2. 속도 비례 공기역학 양력 (Aerodynamic Lift & Air Trail)
-    // 달릴 때 뒤로 밀리는 힘 + 위쪽(+Z)으로 활짝 솟구쳐 떠오르는 양력(Lift) + 익폭 확장(Spread)
     float3 f_trail = vanilla_dir * (s * 0.35 * max(0.4, cfg.inertia_scale));
-    f_trail.y = max(0.0, f_trail.y); // 몸통 전방 파고듦 원천 차단
+    f_trail.y = max(0.0, f_trail.y);
 
     float lift_power = (s * s) * 0.22 * max(0.5, cfg.inertia_scale);
     float3 f_lift = float3(0.0, 0.0, lift_power);
     float3 f_spread = float3(side * (s * 0.10), 0.0, 0.0);
     float3 f_aero = f_trail + f_lift + f_spread;
 
-    // [모듈 A 융합] 3. 노면 진동 바운스 연동 (Road Bounce Resonance: 스쿠터 덜컹거림에 맞춰 통통 튐)
     float3 f_bounce = float3(0.0, 0.0, road_bounce);
-
-    // [모듈 A 융합] 4. 코너링 횡방향 원심력 (Centrifugal Sway)
     float3 f_turn = float3(-turn_rate * 0.15, 0.0, 0.0);
 
-    // 5. 다관절 펄럭임 파동 (Flapping Flutter Wave)
     float wave_freq = (2.2 + s * 2.5) * max(0.4, cfg.speed);
     float t_flapp = time * wave_freq;
     float p1 = t_flapp + side * 0.50;
@@ -393,12 +384,10 @@ void SimulateHairStrand(
     float3 flapp2 = float3(sin(p2) * 0.80, cos(p2 * 0.80) * 1.00, sin(p2 * 1.20) * 0.60) * flapp_amp;
     float3 flapp3 = float3(sin(p3) * 1.40, cos(p3 * 0.80) * 1.60, sin(p3 * 1.20) * 1.00) * flapp_amp;
 
-    // 6. 각 마디별 점진적 목표 변위 합성 (뿌리는 탄탄하게, 끝단으로 갈수록 크게 증폭)
     float3 target_disp1 = f_wing1 + f_aero * 0.25 + f_bounce * 0.25 + flapp1 + f_turn * 0.25;
     float3 target_disp2 = f_wing2 + f_aero * 0.65 + f_bounce * 0.65 + flapp2 + f_turn * 0.65;
     float3 target_disp3 = f_wing3 + f_aero * 1.20 + f_bounce * 1.35 + flapp3 + f_turn * 1.00;
 
-    // 7. 구면 호(Arc) 곡률 보정 (수평으로 날리는 만큼 위로 들려 길이가 절대 늘어나지 않음: Zero Stretch)
     float h1 = length(target_disp1.xy);
     float h2 = length(target_disp2.xy);
     float h3 = length(target_disp3.xy);
@@ -407,7 +396,6 @@ void SimulateHairStrand(
     target_disp2.z += (h2 * h2) / (2.0 * max(0.40, L1 + L2));
     target_disp3.z += (h3 * h3) / (2.0 * max(0.60, chain_len));
 
-    // 8. 2차 스프링-감쇠 물리 적분 (마디 간 굽힘 탄성으로 각목화 원천 방지 및 우아한 포물선 형성)
     float omega = 12.0;
     float k_spring = omega * omega;
     float c_damp = 2.0 * omega * 0.65;
@@ -429,7 +417,6 @@ void SimulateHairStrand(
         d2 += v2 * sub_dt;
         d3 += v3 * sub_dt;
 
-        // 마디별 최대 회절각 안전 클램프
         float max_d1 = L1 * 0.75;
         float max_d2 = (L1 + L2) * 0.85;
         float max_d3 = chain_len * 0.95;
@@ -1337,9 +1324,6 @@ void main() {
             prev_root = float3(0, 0, 0);
             init_flag = 0.0;
         }
-        if (!all(isfinite(measured_translation))) {
-            measured_translation = float3(0, 0, 0);
-        }
 
         PhysState[base_slot + 0] = float4(prev_disp, wave_phase);
         PhysState[base_slot + 1] = float4(spring_vel, prev_time);
@@ -1348,6 +1332,5 @@ void main() {
         PhysState[base_slot + 4] = float4(tip_vel, 0.0);
         PhysState[base_slot + 5] = float4(d3, 0.0);
         PhysState[base_slot + 6] = float4(v3, 0.0);
-        PhysState[base_slot + 7] = float4(measured_translation, cfg.head_cancel);
     }
 }

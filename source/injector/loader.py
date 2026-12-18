@@ -1,15 +1,13 @@
 from ..bone.data import physical_bone_items
 import os
-import re
 import json
-import math
 import struct
 import bpy
 import numpy as np
-from mathutils import Vector, Matrix
+from mathutils import Vector
 from mathutils.kdtree import KDTree
 from ..utils import ensure_object_visible
-from ..bone.rig import get_or_create_breast_rig
+from ..bone.rig import get_or_create_physics_rig
 from ..core.weight_state import remember_weight_inputs
 from .buffer_io import _find_best_transform_for_object
 from .ini_parser import _find_position_buffers
@@ -100,9 +98,7 @@ def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
                                 if context.active_object and context.active_object.type == 'MESH':
                                     obj = context.active_object
                             if obj and obj.type == 'MESH' and vis:
-                                vg = obj.vertex_groups.get(vg_name) or obj.vertex_groups.new(name=vg_name)
-                                if not props.target_obj:
-                                    props.target_obj = obj
+                                obj.vertex_groups.get(vg_name) or obj.vertex_groups.new(name=vg_name)
 
             rigid_items_data = cfg.get("rigid_items", [])
             if hasattr(props, "rigid_items"):
@@ -136,66 +132,8 @@ def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
             loaded_source = f"JSON 읽기 오류 ({e})"
 
     if not loaded_source or "오류" in loaded_source:
-        parsed_any = False
-        search_dirs = [physics_dir] if physics_dir == mod_folder else [physics_dir, mod_folder]
-        for sdir in search_dirs:
-            for fname in os.listdir(sdir):
-                fl = fname.lower()
-                if fl.startswith("customphysicsmotion") and fl.endswith(".hlsl"):
-                    p = os.path.join(sdir, fname)
-                    try:
-                        with open(p, 'r', encoding='utf-8') as f:
-                            txt = f.read()
-                        m_k = re.search(r'STIFF_K\s*=\s*([\d.]+)', txt)
-                        m_c = re.search(r'DAMP_C\s*=\s*([\d.]+)', txt)
-                        m_i = re.search(r'INERTIA_SCALE\s*=\s*([\d.]+)', txt)
-                        m_idle = re.search(r'IDLE_SCALE\s*=\s*([\d.]+)', txt)
-
-                        if m_k:
-                            k = float(m_k.group(1))
-                            omega_0 = math.sqrt(k)
-                            props.speed = round(omega_0 / 12.0, 2)
-                            if m_c:
-                                c = float(m_c.group(1))
-                                props.damping = round(c / (2.0 * omega_0 * 0.55), 2)
-                        if m_i:
-                            props.inertia = round(float(m_i.group(1)), 2)
-                        if m_idle:
-                            props.idle_motion = round(float(m_idle.group(1)), 2)
-                        parsed_any = True
-                    except Exception:
-                        pass
-
-                elif fl.startswith("customphysics_") and fl.endswith(".hlsl"):
-                    p = os.path.join(sdir, fname)
-                    try:
-                        with open(p, 'r', encoding='utf-8') as f:
-                            txt = f.read()
-                        m_s = re.search(r'STRENGTH_SCALE\s*=\s*([\d.]+)', txt)
-                        if m_s:
-                            props.strength = round(float(m_s.group(1)), 2)
-                            parsed_any = True
-                    except Exception:
-                        pass
-
-                elif fl.endswith(".ini"):
-                    p = os.path.join(sdir, fname)
-                    try:
-                        with open(p, 'r', encoding='utf-8', errors='ignore') as f:
-                            lines = f.readlines()
-                        for line in lines:
-                            if "KeyXXMIPhysToggle" in line:
-                                props.debug_mode = True
-                                parsed_any = True
-                            if props.debug_mode and line.strip().lower().startswith("key ="):
-                                k_val = line.split("=", 1)[1].strip()
-                                if k_val:
-                                    props.debug_toggle_key = k_val
-                    except Exception:
-                        pass
-
-        if parsed_any:
-            loaded_source = "주입된 HLSL 및 .ini 파싱"
+        from ..legacy.v1_2_loader_compat import parse_legacy_inline_hlsl
+        loaded_source = parse_legacy_inline_hlsl(physics_dir, mod_folder, props) or loaded_source
 
     if not loaded_source:
         return False, "모드 폴더에서 저장된 물리 설정 파일을 찾지 못했습니다."
@@ -252,57 +190,17 @@ def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
             if matched:
                 break
 
-    # 2. 본 데이터가 JSON에 없는 경우 Map.buf와 Position.buf로부터 역추정
+    # 2. 본 데이터가 JSON에 없는 경우 레거시 2본 Map.buf로부터 역추정 (<= v1.2)
     if not bones_data and pairs:
-        all_l_pts = []
-        all_r_pts = []
+        from ..legacy.v1_2_loader_compat import reconstruct_legacy_2bone_from_map
+        bones_data = reconstruct_legacy_2bone_from_map(pairs)
 
-        for mp, pp, map_v_count, pos_stride in pairs:
-            with open(mp, 'rb') as f:
-                map_data = f.read()
-            with open(pp, 'rb') as f:
-                pos_data = f.read()
-
-            n_floats = max(2, len(map_data) // (map_v_count * 4))
-            stride_bytes = n_floats * 4
-            fmt_str = f'<{n_floats}f'
-            for i in range(map_v_count):
-                vals = struct.unpack_from(fmt_str, map_data, i * stride_bytes)
-                wl = vals[0]
-                wr = vals[1] if n_floats >= 3 else 0.0
-                px, py, pz = struct.unpack_from('<3f', pos_data, i * pos_stride)
-                pt = Vector((px, py, pz))
-                if wl > 0.15:
-                    all_l_pts.append((pt, wl))
-                if wr > 0.15:
-                    all_r_pts.append((pt, wr))
-
-        for side, pts, bname in (("L", all_l_pts, "Breast.L"), ("R", all_r_pts, "Breast.R")):
-            if not pts:
-                continue
-            total_w = sum(w for _, w in pts)
-            cent = sum((p * w for p, w in pts), Vector((0.0, 0.0, 0.0))) / total_w
-            tip = max((p for p, _ in pts), key=lambda p: p.z)
-            fwd = tip - cent
-            if fwd.length < 0.01:
-                fwd = Vector((0.0, 0.06, 0.0))
-            else:
-                fwd = fwd.normalized() * max(0.04, fwd.length * 1.2)
-            head = cent - fwd * 0.4
-            tail = cent + fwd * 0.6
-            radius = max(0.03, (cent - tip).length * 0.75)
-            bones_data[bname] = {
-                "head": [head.x, head.y, head.z],
-                "tail": [tail.x, tail.y, tail.z],
-                "radius": radius,
-            }
-
-    # 3. XXMI_Breast_Rig 복원
+    # 3. XXMI_Physics_Rig 복원
     restored_rig = False
     rig = None
     if bones_data:
         ref_obj = context.active_object or (bpy.data.objects[0] if bpy.data.objects else None)
-        rig = get_or_create_breast_rig(context, props, ref_obj)
+        rig = get_or_create_physics_rig(context, props, ref_obj)
         ensure_object_visible(context, rig)
         context.view_layer.objects.active = rig
         bpy.ops.object.mode_set(mode='EDIT')
@@ -318,7 +216,6 @@ def _load_physics_from_mod(mod_folder, context, props, ini_path=None):
             eb.envelope_distance = radius * 1.4
             b_item = next((it for it in physical_bone_items(props) if it.name == bname), None)
             eb["xxmi_bone_type"] = b_item.bone_type if b_item else "MORPH"
-            eb["xxmi_side"] = "L" if (".L" in bname or "왼" in bname) else "R"
 
         bpy.ops.object.mode_set(mode='OBJECT')
         props.anchor_obj = rig

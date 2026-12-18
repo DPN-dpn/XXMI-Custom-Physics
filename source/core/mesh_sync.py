@@ -24,38 +24,10 @@ from ..utils import (
 )
 
 VG_RIGID = ROLE_RIGID_VG
-VG_BREAST_L = "XXMI_Breast_L"
-VG_BREAST_R = "XXMI_Breast_R"
-
-
-def find_connected_islands(vert_indices, edges_list):
-    """선택된 정점들 사이의 연결성(Mesh Islands)을 분석하여 독립된 덩어리들을 반환합니다."""
-    adj = {v: [] for v in vert_indices}
-    v_set = set(vert_indices)
-
-    for v1, v2 in edges_list:
-        if v1 in v_set and v2 in v_set:
-            adj[v1].append(v2)
-            adj[v2].append(v1)
-
-    visited = set()
-    islands = []
-
-    for v in vert_indices:
-        if v not in visited:
-            island = []
-            queue = deque([v])
-            visited.add(v)
-            while queue:
-                curr = queue.popleft()
-                island.append(curr)
-                for neighbor in adj[curr]:
-                    if neighbor not in visited:
-                        visited.add(neighbor)
-                        queue.append(neighbor)
-            islands.append(island)
-
-    return islands
+from ..legacy.v1_0_breast_compat import (
+    LEGACY_VG_BREAST_L as VG_BREAST_L,
+    LEGACY_VG_BREAST_R as VG_BREAST_R,
+)
 
 
 def dilate_mask_topological(mask, e0, e1, steps=2):

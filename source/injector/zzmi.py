@@ -1,10 +1,8 @@
 from ..bone.data import physical_bone_items
-import os
 from .ini_parser import (
     _clean_injected_lines,
     _extract_res_name,
     _find_motion_insert_index,
-    backup_ini_file,
 )
 from ..bone.data import get_bone_params
 
@@ -36,10 +34,6 @@ def _get_plugin_for_params(params):
     from ..core import get_bone_plugin
     btype_str = params.get("bone_type", "MORPH")
     return get_bone_plugin(btype_str)
-
-
-def _resolve_bone_type_id(params):
-    return _get_plugin_for_params(params).resolve_shader_type_id(params)
 
 
 def export_physics_motion_config_zzmi(export_dir, idx, root_vert_indices, props, head_track_info=None, body_colliders=None, rest_roots=None, rest_tips=None, vanilla_sensors=None, chain_counts=None):
@@ -99,6 +93,11 @@ def export_physics_motion_config_zzmi(export_dir, idx, root_vert_indices, props,
     vr_left  = vanilla_sensors.get("left_rest", [-0.15, 0.1, 1.4]) if has_vs else [-0.15, 0.1, 1.4]
     vr_right = vanilla_sensors.get("right_rest", [0.15, 0.1, 1.4]) if has_vs else [0.15, 0.1, 1.4]
 
+    # [TODO v2.0 / Legacy Buffer Layout]
+    # 아래 HEAD_TRACK_L/R/F, HEAD_REST_L/R/F, REST_HEAD/FRONT/BACK/LEFT/RIGHT (27 words)는
+    # 현재 HLSL 셰이더에서 읽지 않는 구버전 헤더 필드입니다.
+    # v1.4.x 주입 모드(.buf)의 바이트 오프셋 하위 호환을 위해 유지하며,
+    # 향후 버퍼 레이아웃 메이저 개편 시 param_updater.py와 함께 일괄 제거할 수 있습니다.
     config = ShaderConfig(num_bones)
     for name, value in (
         ("HEAD_TRACK_L", ht_l), ("HEAD_TRACK_R", ht_r), ("HEAD_TRACK_F", ht_f),
@@ -354,9 +353,6 @@ void main() {{
             prev_root = float3(0, 0, 0);
             init_flag = 0.0;
         }}
-        if (!all(isfinite(measured_translation))) {{
-            measured_translation = float3(0, 0, 0);
-        }}
 
         PhysState[base_slot + 0] = float4(prev_disp, wave_phase);
         PhysState[base_slot + 1] = float4(spring_vel, prev_time);
@@ -365,7 +361,6 @@ void main() {{
         PhysState[base_slot + 4] = float4(tip_vel, 0.0);
         PhysState[base_slot + 5] = float4(d3, 0.0);
         PhysState[base_slot + 6] = float4(v3, 0.0);
-        PhysState[base_slot + 7] = float4(measured_translation, cfg.head_cancel);
     }}
 }}
 """
@@ -408,6 +403,8 @@ def export_vertex_physics_config_zzmi(export_dir, idx, vertex_count, props, peak
     config.array("PEAK_WEIGHT", "float", [round(value, 4) for value in bone_peak_ws])
     config.vectors("BONE_PARAM0", 4, bone_param0s)
     config.array("BONE_TYPE", "uint", bone_type_ids)
+    # [TODO v2.0 / Legacy Buffer Layout]
+    # ZZMI Deform.hlsl은 BONE_REST_ROOT를 읽지 않으나, 기존 v1.4.x .buf 레이아웃 호환을 위해 유지합니다.
     roots, _ = rest_positions(num_bones, rest_roots, None, default_root=(0.0, 0.0, 0.0))
     config.vectors("BONE_REST_ROOT", 3, roots)
     if export_dir is not None:

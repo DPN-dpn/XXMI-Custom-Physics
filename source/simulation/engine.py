@@ -14,16 +14,15 @@ from ..utils import (
 )
 from ..core import get_bone_plugin
 from ..bone.data import get_bone_params
-from ..bone.frames import swing_frame, to_game_axes
+from ..bone.frames import physics_rig, swing_frame
 from ..core.root_rotation import deform_positions, swing_transform
-from ..core.chain_skinning import deform_chain, pose_chain, pose_joint_chain
+from ..core.chain_skinning import deform_chain, pose_chain
 from .pose import restore_pose, update_pose
 
 # 다중 오브젝트 프리뷰 런타임 캐시
 _PREVIEW_CACHE = {
     "objects_data": [],  # list of dicts per animated mesh object
     "active_bones": [],
-    "norm_factor": 1.0,
     "ode_state": {
         "bones": {},  # bname -> {"disp": Vector, "vel": Vector, "tip_disp": Vector, "tip_vel": Vector, "wave_phase": float}
         "prev_t": None,
@@ -31,7 +30,7 @@ _PREVIEW_CACHE = {
 }
 
 
-def _step_preview_ode(t, props, active_bones):
+def _step_preview_ode(t, props, active_bones, depsgraph=None):
     """
     프리뷰용 합성 모션을 플러그인의 물리 적분기에 전달합니다.
     """
@@ -73,13 +72,13 @@ def _step_preview_ode(t, props, active_bones):
     disps_out = {}
     sub_dt = dt * 0.25
 
-    rig = getattr(props, "anchor_obj", None) or bpy.data.objects.get("XXMI_Physics_Rig") or bpy.data.objects.get("XXMI_Breast_Rig")
+    rig = physics_rig(props)
     rig_bones = rig.data.bones if (rig and rig.type == 'ARMATURE') else None
     rig_mw = rig.matrix_world if (rig and rig.type == 'ARMATURE') else None
 
     chains = _PREVIEW_CACHE.get("chains", {})
     from ..collider.data import preview_body_colliders
-    body_capsules = preview_body_colliders(props)
+    body_capsules = preview_body_colliders(props, depsgraph)
     for idx, bn in enumerate(active_bones):
         params = get_bone_params(props, bn)
         btype = params.get("bone_type", "MORPH")
@@ -225,7 +224,7 @@ def preview_frame_handler(scene, depsgraph=None):
     fps = scene.render.fps / max(scene.render.fps_base, 1e-4)
     t = scene.frame_current / max(fps, 24.0)
 
-    disps_by_bone = _step_preview_ode(t, props, active_bones)
+    disps_by_bone = _step_preview_ode(t, props, active_bones, depsgraph=depsgraph)
     bones_state = _PREVIEW_CACHE.get("ode_state", {}).get("bones", {})
 
     bone_meta = {}
@@ -273,12 +272,7 @@ def preview_frame_handler(scene, depsgraph=None):
         meta = bone_meta[name]
         posed = meta["b_st"].get("chain_posed")
         rotations = meta["b_st"].get("chain_rotations")
-        angles = meta["b_st"].get("chain_angles")
-        if posed is not None and rotations is not None:
-            pass
-        elif angles is not None:
-            posed, rotations = pose_joint_chain(rest, angles * meta["strength"])
-        else:
+        if posed is None or rotations is None:
             lengths = np.linalg.norm(np.diff(rest, axis=0), axis=1)
             fractions = np.cumsum(lengths) / lengths.sum()
             drives = np.zeros_like(rest)

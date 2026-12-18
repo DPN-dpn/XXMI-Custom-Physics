@@ -1,7 +1,6 @@
 """Fast in-place update of ZZMI/SRMI physics parameter buffers without re-matching meshes or touching INI."""
 
 import json
-import os
 import struct
 from pathlib import Path
 
@@ -61,6 +60,7 @@ def _patch_zzmi_motion_config(path: Path, entries):
     if len(data) < 4:
         raise ValueError(f"{path.name}: 파일 크기가 올바르지 않습니다.")
     num_bones = struct.unpack_from("<I", data, 0)[0]
+    # [TODO v2.0 / Legacy Buffer Layout] zzmi.py의 레거시 헤더(27 words) 제거 시 아래 33 -> 6으로 동기화 필요.
     expected_len = (33 + 19 * num_bones) * 4
     if len(data) != expected_len:
         raise ValueError(f"{path.name}: 지원하지 않는 버퍼 형식입니다 (기대 {expected_len}B, 실제 {len(data)}B).")

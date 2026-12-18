@@ -7,7 +7,6 @@ from mathutils import Vector
 
 from ....utils import compute_density_invariant_geometric_center
 from ....core import BoneTypePlugin, register_bone_plugin
-from ....core.blend_remap import remap_blend_buffer_bones
 from .weighting import compute_bun_weights
 from .ode import simulate_bun_ode
 from .hlsl import SIMULATE_HAIR_BUN_HLSL, APPLY_HAIR_BUN_HLSL
@@ -151,10 +150,6 @@ class HairBunBonePlugin(BoneTypePlugin):
     @classmethod
     def get_shader_vertex_hlsl(cls) -> str:
         return APPLY_HAIR_BUN_HLSL
-
-    @classmethod
-    def build_custom_blend_buffer(cls, orig_blend_path: str, out_blend_path: str) -> int:
-        return remap_blend_buffer_bones(orig_blend_path, out_blend_path, source_bones=(1, 12, 13), target_bone=0)
 
     @classmethod
     def resolve_anchor_targets(cls, c_w, sign_x: float, bi: int, char_z_min: float, char_height: float, is_back_bone: bool = False):

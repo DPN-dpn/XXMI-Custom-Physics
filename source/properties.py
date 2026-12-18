@@ -380,13 +380,6 @@ class XXMI_PG_rigid_item(bpy.types.PropertyGroup):
 
 class XXMI_PG_custom_physics_props(bpy.types.PropertyGroup):
     # ── 1. 대상 메쉬 및 물리 본 ──
-    target_obj: bpy.props.PointerProperty(
-        name="대상 메쉬",
-        type=bpy.types.Object,
-        description="물리를 적용할 캐릭터 모드 메쉬 오브젝트입니다",
-        poll=lambda self, obj: obj.type == 'MESH'
-    )
-
     anchor_obj: bpy.props.PointerProperty(
         name="가상 물리 리그",
         type=bpy.types.Object,
@@ -585,12 +578,6 @@ class XXMI_PG_custom_physics_props(bpy.types.PropertyGroup):
         name="모드 폴더",
         description="물리를 적용할 모드 폴더 경로입니다",
         subtype='NONE'
-    )
-
-    merge_existing: bpy.props.BoolProperty(
-        name="기존 물리 설정 유지",
-        description="이미 적용된 다른 물리 데이터가 있다면 지우지 않고 가슴 물리를 함께 주입합니다",
-        default=True
     )
 
     enable_hair_body_collision: bpy.props.BoolProperty(
